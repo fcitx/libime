@@ -12,6 +12,7 @@
 #include <functional>
 #include <initializer_list>
 #include <iterator>
+#include <optional>
 #include <queue>
 #include <ranges>
 #include <stdexcept>
@@ -139,12 +140,31 @@ bool hasMatchInMap(const PinyinMap &map, std::string_view range,
         for (const auto &item :
              std::ranges::subrange(iterPair.first, iterPair.second)) {
             if (flags.test(item.flags())) {
-                // do not consider m/n/r as complete pinyin
                 return true;
             }
         }
     }
     return false;
+}
+
+// nullopt if there is no match in map, otherwise whether there is a complete
+// pinyin match.
+std::optional<bool> hasCompleteMatchInMap(const PinyinMap &map,
+                                          std::string_view range,
+                                          PinyinFuzzyFlags flags) {
+    auto [begin, end] = map.equal_range(range);
+    bool found = false;
+    for (const auto &item : std::ranges::subrange(begin, end)) {
+        if (flags.test(item.flags())) {
+            found = true;
+            // do not consider initial-only as complete pinyin
+            if (item.final() != PinyinFinal::Zero) {
+                return true;
+            }
+        }
+    }
+
+    return !found ? std::nullopt : std::optional{false};
 }
 
 template <typename Iter>
@@ -162,19 +182,9 @@ LongestMatchResult longestMatch(Iter iter, Iter end, PinyinFuzzyFlags flags,
     }
     auto range = std::string_view(&*iter, std::distance(iter, end));
     for (; !range.empty(); range.remove_suffix(1)) {
-        if (hasMatchInMap(map, range, flags)) {
-            // do not consider m/n/r as complete pinyin
-            return {.valid = true,
-                    .match = range,
-                    .isCompletePinyin =
-                        (range != "m" && range != "n" && range != "r")};
-        }
-        if (range.size() <= 2) {
-            auto iter = initialMap.right.find(range);
-            if (iter != initialMap.right.end()) {
-                return {
-                    .valid = true, .match = range, .isCompletePinyin = false};
-            }
+        if (auto complete = hasCompleteMatchInMap(map, range, flags)) {
+            return {
+                .valid = true, .match = range, .isCompletePinyin = *complete};
         }
     }
 
@@ -757,19 +767,20 @@ stringToSyllablesImpl(std::string_view pinyinView, const PinyinMap &map,
                       PinyinFuzzyFlags flags, const Adjuster &adjuster) {
     FuzzyPinyinSyllables<FuzzyValue> result;
     std::string pinyin(pinyinView);
-    // we only want {M,N,R}/Invalid instead of {M,N,R}/Zero, so we could get
-    // match for everything.
-    if (pinyin != "m" && pinyin != "n" && pinyin != "r") {
-        auto iterPair = map.equal_range(pinyin);
-        for (const auto &item :
-             std::ranges::subrange(iterPair.first, iterPair.second)) {
-            if (flags.test(item.flags())) {
-                getFuzzy(result, {item.initial(), item.final()}, flags,
-                         /*isSp=*/false,
-                         [&adjuster, &item](PinyinFuzzyFlags flags) {
-                             return adjuster(item.flags() | flags);
-                         });
+    auto iterPair = map.equal_range(pinyin);
+    for (const auto &item :
+         std::ranges::subrange(iterPair.first, iterPair.second)) {
+        if (flags.test(item.flags())) {
+            auto final = item.final();
+            // Initial-only entries are not complete pinyin. Turn them into
+            // wildcard syllables so that they can match any final.
+            if (final == PinyinFinal::Zero) {
+                final = PinyinFinal::Invalid;
             }
+            getFuzzy(result, {item.initial(), final}, flags, /*isSp=*/false,
+                     [&adjuster, &item](PinyinFuzzyFlags flags) {
+                         return adjuster(item.flags() | flags);
+                     });
         }
     }
 

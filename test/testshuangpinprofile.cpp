@@ -41,9 +41,11 @@ void checkProfile(const ShuangpinProfile &profile, bool hasSemicolon) {
         }
         validSyls.emplace(p.initial(), p.final());
     }
-    validSyls.erase(PinyinSyllable(PinyinInitial::M, PinyinFinal::Zero));
-    validSyls.erase(PinyinSyllable(PinyinInitial::N, PinyinFinal::Zero));
-    validSyls.erase(PinyinSyllable(PinyinInitial::R, PinyinFinal::Zero));
+    for (const auto &p : getPinyinMap()) {
+        if (p.final() == PinyinFinal::Zero) {
+            validSyls.erase(PinyinSyllable(p.initial(), p.final()));
+        }
+    }
     validSyls.erase(PinyinSyllable(PinyinInitial::Zero, PinyinFinal::NG));
 
     for (const auto &p : profile.table()) {

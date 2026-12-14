@@ -338,7 +338,9 @@ PinyinTriePositions traverseAlongPathOneStepBySyllables(
             } else if (!path.flags_.test(PinyinDictFlag::FullMatch)) {
                 for (char test = PinyinEncoder::firstFinal;
                      test <= PinyinEncoder::lastFinal; test++) {
-                    updateNext(static_cast<PinyinFinal>(test), 1, pos);
+                    size_t factor =
+                        std::max(fuzzyFactor(finals[0].second), size_t(1));
+                    updateNext(static_cast<PinyinFinal>(test), factor, pos);
                 }
             }
         }

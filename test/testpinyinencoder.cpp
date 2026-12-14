@@ -318,5 +318,22 @@ int main() {
         dfs(graph, {"wo", "ke", "yi", "ty", "x", "z", "bo", "li"});
     }
 
+    {
+        PinyinCorrectionProfile profile(BuiltinPinyinCorrectionProfile::Qwerty);
+        FCITX_ASSERT(
+            PinyinEncoder::stringToSyllablesWithFuzzyFlags(
+                "xh", &profile, PinyinFuzzyFlag::Correction) ==
+            MatchedPinyinSyllablesWithFuzzyFlags{
+                {PinyinInitial::ZH,
+                 {{PinyinFinal::Invalid, PinyinFuzzyFlag::Correction}}},
+                {PinyinInitial::CH,
+                 {{PinyinFinal::Invalid, PinyinFuzzyFlag::Correction}}}});
+
+        FCITX_ASSERT(PinyinEncoder::stringToSyllables(
+                         "hz", PinyinFuzzyFlag::AdvancedTypo) ==
+                     MatchedPinyinSyllables{
+                         {PinyinInitial::ZH, {{PinyinFinal::Invalid, true}}}});
+    }
+
     return 0;
 }

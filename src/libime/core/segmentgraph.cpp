@@ -31,22 +31,19 @@ bool SegmentGraphBase::bfs(const SegmentGraphNode *from,
                         std::vector<const SegmentGraphNode *>,
                         SegmentGraphNodeGreater>
         q;
+    std::unordered_set<const SegmentGraphNode *> visited{from};
     q.push(from);
-    std::unordered_set<const SegmentGraphNode *> visited;
     while (!q.empty()) {
         const auto *node = q.top();
         q.pop();
-        if (!visited.contains(node)) {
-            visited.insert(node);
-        } else {
-            continue;
-        }
 
         if (!callback(*this, node)) {
             return false;
         }
         for (const auto &next : node->nexts()) {
-            q.push(&next);
+            if (visited.insert(&next).second) {
+                q.push(&next);
+            }
         }
     }
     return true;

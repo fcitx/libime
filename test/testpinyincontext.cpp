@@ -5,6 +5,7 @@
  */
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <iostream>
 #include <memory>
@@ -18,6 +19,7 @@
 #include "libime/core/historybigram.h"
 #include "libime/core/lattice.h"
 #include "libime/core/userlanguagemodel.h"
+#include "libime/pinyin/constants.h"
 #include "libime/pinyin/pinyincontext.h"
 #include "libime/pinyin/pinyindecoder.h"
 #include "libime/pinyin/pinyindictionary.h"
@@ -358,6 +360,44 @@ int main() {
         c.learn();
         c.clear();
         FCITX_ASSERT(ime.model()->history().containsBigram("他", "爱"));
+    }
+
+    {
+        c.clear();
+        c.clearContextWords();
+        auto checkPartialScores = [&ime](const PinyinContext &context) {
+            const auto penalty =
+                ime.model()->unknownPenalty() / PINYIN_DISTANCE_PENALTY_FACTOR;
+            size_t checkedPartial = 0;
+            for (const auto &candidate : context.candidates()) {
+                if (candidate.sentence().empty()) {
+                    continue;
+                }
+                const auto *endpoint = candidate.sentence().back()->to();
+                if (endpoint->index() == context.size()) {
+                    continue;
+                }
+                size_t distance = 0;
+                while (!endpoint->nexts().empty()) {
+                    endpoint = &endpoint->nexts().front();
+                    ++distance;
+                }
+                const auto expected = candidate.sentence().back()->score() +
+                                      static_cast<float>(distance) * penalty;
+                FCITX_ASSERT(std::abs(candidate.score() - expected) < 0.0001F);
+                ++checkedPartial;
+            }
+            FCITX_ASSERT(checkedPartial > 0);
+        };
+
+        c.type("xianshi");
+        checkPartialScores(c);
+        c.type("hao");
+        checkPartialScores(c);
+        for (int i = 0; i < 6; ++i) {
+            c.backspace();
+        }
+        checkPartialScores(c);
     }
 
     return 0;

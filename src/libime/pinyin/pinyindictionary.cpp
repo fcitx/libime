@@ -19,7 +19,6 @@
 #include <memory>
 #include <optional>
 #include <ostream>
-#include <queue>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -57,13 +56,6 @@ const char pinyinHanziSep = '!';
 
 constexpr uint32_t pinyinBinaryFormatMagic = 0x000fc613;
 constexpr uint32_t pinyinBinaryFormatVersion = 0x2;
-
-struct SegmentGraphNodeGreater {
-    bool operator()(const SegmentGraphNode *lhs,
-                    const SegmentGraphNode *rhs) const {
-        return lhs->index() > rhs->index();
-    }
-};
 
 // Check if the prev not is a pinyin. Separator always contrains in its own
 // segment.
@@ -630,32 +622,25 @@ void PinyinDictionary::matchPrefixImpl(
                                     static_cast<PinyinMatchState *>(helper)}
                : PinyinMatchContext{graph, callback, ignore, localMatchedPaths};
 
-    // A queue to make sure that node with smaller index will be visted first
-    // because we want to make sure every predecessor node are visited before
-    // visit the current node.
-    using SegmentGraphNodeQueue =
-        std::priority_queue<const SegmentGraphNode *,
-                            std::vector<const SegmentGraphNode *>,
-                            SegmentGraphNodeGreater>;
-    SegmentGraphNodeQueue q;
-
+    // Visit smaller indices first so that every predecessor is matched before
+    // the current node. SegmentGraph has at most one node per index and every
+    // edge strictly increases index(), so a linear reachability scan visits
+    // every reachable node once in topological order. This is per traversal:
+    // cached prefix nodes still lead to new suffixes.
+    std::vector<const SegmentGraphNode *> reachable(graph.size() + 1, nullptr);
     const auto &start = graph.start();
-    q.push(&start);
+    assert(start.index() == 0);
+    reachable[start.index()] = &start;
 
-    // The match is done with a bfs.
-    // E.g
-    // xian is
-    // start - xi - an - end
-    //       \           /
-    //        -- xian ---
-    // We start with start, then xi, then an and xian, then end.
-    while (!q.empty()) {
-        const auto *currentNode = q.top();
-        q.pop();
+    for (size_t i = 0; i <= graph.size(); ++i) {
+        const auto *currentNode = reachable[i];
+        if (!currentNode) {
+            continue;
+        }
 
-        // Push successors into the queue.
         for (const auto &node : currentNode->nexts()) {
-            q.push(&node);
+            assert(node.index() > i && node.index() <= graph.size());
+            reachable[node.index()] = &node;
         }
 
         d->matchNode(context, *currentNode);

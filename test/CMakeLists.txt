@@ -6,6 +6,7 @@ set(LIBIME_SINGLE_FILE_TEST
     testpinyindata
     testpinyinencoder
     testsegmentgraph
+    testpinyindictionarygraph
     testinputbuffer
     testhistorybigram
     testshuangpinprofile
@@ -35,6 +36,7 @@ endforeach()
 
 # A branching graph must be checked by nodes, not by all possible paths.
 set_tests_properties(testsegmentgraph PROPERTIES TIMEOUT 30)
+set_tests_properties(testpinyindictionarygraph PROPERTIES TIMEOUT 30)
 
 if (ENABLE_DATA)
     add_dependencies(testpinyinime_unit lm)

@@ -5,8 +5,10 @@
  */
 
 #include "segmentgraph.h"
+#include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
 #include <queue>
 #include <unordered_set>
 #include <utility>
@@ -16,14 +18,6 @@
 
 namespace libime {
 
-struct SegmentGraphNodePairGreater {
-    bool operator()(const std::pair<const SegmentGraphNode *,
-                                    const SegmentGraphNode *> &lhs,
-                    const std::pair<const SegmentGraphNode *,
-                                    const SegmentGraphNode *> &rhs) const {
-        return lhs.first->index() > rhs.first->index();
-    }
-};
 struct SegmentGraphNodeGreater {
     bool operator()(const SegmentGraphNode *lhs,
                     const SegmentGraphNode *rhs) const {
@@ -59,40 +53,31 @@ bool SegmentGraphBase::bfs(const SegmentGraphNode *from,
 }
 
 size_t SegmentGraph::check(const SegmentGraph &graph) const {
-    std::priority_queue<
-        std::pair<const SegmentGraphNode *, const SegmentGraphNode *>,
-        std::vector<
-            std::pair<const SegmentGraphNode *, const SegmentGraphNode *>>,
-        SegmentGraphNodePairGreater>
-        q;
+    const size_t minSize = std::min(size(), graph.size());
+    std::vector<uint8_t> reachable(minSize + 1, 0);
+    reachable[0] = 1;
+    for (size_t i = 0; i <= minSize; ++i) {
+        if (!reachable[i]) {
+            continue;
+        }
+        const auto *old = graph_[i].get();
+        const auto *now = graph.graph_[i].get();
+        assert(old && now);
+        assert(old->index() == now->index());
+        if (old->nextSize() != now->nextSize()) {
+            return i;
+        }
 
-    q.emplace(&start(), &graph.start());
-    while (!q.empty()) {
-        auto [old, now] = q.top();
-        q.pop();
-        do {
-            assert(old->index() == now->index());
-            if (old->nextSize() != now->nextSize()) {
-                return old->index();
+        for (auto t : boost::combine(old->nexts(), now->nexts())) {
+            const auto *nold = &boost::get<0>(t);
+            const auto *nnow = &boost::get<1>(t);
+            if (nold->index() != nnow->index() ||
+                segment(*old, *nold) != graph.segment(*now, *nnow)) {
+                return i;
             }
-
-            const SegmentGraphNode *nold;
-            const SegmentGraphNode *nnow;
-            for (auto t : boost::combine(old->nexts(), now->nexts())) {
-                nold = &boost::get<0>(t);
-                nnow = &boost::get<1>(t);
-                if (nold->index() != nnow->index() ||
-                    segment(*old, *nold) != graph.segment(*now, *nnow)) {
-                    return old->index();
-                }
-            }
-
-            for (auto t : boost::combine(old->nexts(), now->nexts())) {
-                nold = &boost::get<0>(t);
-                nnow = &boost::get<1>(t);
-                q.emplace(nold, nnow);
-            }
-        } while (0);
+            assert(nold->index() > i && nold->index() <= minSize);
+            reachable[nold->index()] = 1;
+        }
     }
 
     return end().index() + 1;

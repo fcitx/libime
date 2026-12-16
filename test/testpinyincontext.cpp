@@ -400,5 +400,39 @@ int main() {
         checkPartialScores(c);
     }
 
+    {
+        c.clear();
+        c.clearContextWords();
+        c.type("xianshihao");
+        // Move cursor to the end of "xianshi" (index 7), truncating multi-word
+        // candidates that span past the cursor.
+        c.setCursor(7);
+        checkCandidatesToCursorSet(c);
+        for (const auto &candidate : c.candidatesToCursor()) {
+            FCITX_ASSERT(!candidate.sentence().empty());
+            FCITX_ASSERT(candidate.sentence().back()->to()->index() <= 7);
+        }
+        bool checkedTruncatedPrefix = false;
+        for (const auto &candidate : c.candidates()) {
+            const auto &sentence = candidate.sentence();
+            if (sentence.size() <= 1 || sentence.back()->to()->index() <= 7) {
+                continue;
+            }
+            auto prefix = sentence;
+            while (!prefix.empty() && prefix.back()->to()->index() > 7) {
+                prefix.pop_back();
+            }
+            if (!prefix.empty()) {
+                std::string text;
+                for (const auto *node : prefix) {
+                    text += node->word();
+                }
+                FCITX_ASSERT(c.candidatesToCursorSet().count(text) > 0) << text;
+                checkedTruncatedPrefix = true;
+            }
+        }
+        FCITX_ASSERT(checkedTruncatedPrefix);
+    }
+
     return 0;
 }

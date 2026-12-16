@@ -65,9 +65,9 @@ size_t SegmentGraph::check(const SegmentGraph &graph) const {
             return i;
         }
 
-        for (auto t : boost::combine(old->nexts(), now->nexts())) {
-            const auto *nold = &boost::get<0>(t);
-            const auto *nnow = &boost::get<1>(t);
+        for (auto t : boost::combine(old->childs(), now->childs())) {
+            const auto *nold = &SegmentGraphNode::castConst(boost::get<0>(t));
+            const auto *nnow = &SegmentGraphNode::castConst(boost::get<1>(t));
             if (nold->index() != nnow->index() ||
                 segment(*old, *nold) != graph.segment(*now, *nnow)) {
                 return i;
@@ -88,9 +88,11 @@ void SegmentGraph::merge(SegmentGraph &graph,
     auto since = check(graph);
     std::unordered_set<const SegmentGraphNode *> nodeToDiscard;
     for (size_t i = 0; i < since; i++) {
-        for (auto &node : mutableNodes(i)) {
+        if (auto *node = graph_[i].get()) {
             std::vector<SegmentGraphNode *> newNext;
-            for (auto &next : node.mutableNexts()) {
+            newNext.reserve(node->nextSize());
+            for (auto *ele : node->childs()) {
+                auto &next = SegmentGraphNode::cast(ele);
                 SegmentGraphNode *n;
                 if (next.index() >= since) {
                     n = graph.graph_[next.index()].get();
@@ -99,11 +101,9 @@ void SegmentGraph::merge(SegmentGraph &graph,
                 }
                 newNext.push_back(n);
             }
-            while (node.nextSize()) {
-                node.removeEdge(node.mutableNexts().front());
-            }
+            node->removeAllChild();
             for (auto *n : newNext) {
-                node.addEdge(*n);
+                node->addEdge(*n);
             }
         }
         graph.graph_[i].reset();
@@ -114,16 +114,16 @@ void SegmentGraph::merge(SegmentGraph &graph,
     // these nodes will be discarded by resize()
     if (data().size() + 1 < graph_.size()) {
         for (size_t i = data().size() + 1; i < graph_.size(); i++) {
-            for (const auto &node : nodes(i)) {
-                nodeToDiscard.insert(&node);
+            if (const auto *node = graph_[i].get()) {
+                nodeToDiscard.insert(node);
             }
         }
     }
 
     resize(data().size() + 1);
     for (size_t i = since; i <= size(); i++) {
-        for (const auto &node : nodes(i)) {
-            nodeToDiscard.insert(&node);
+        if (const auto *node = graph_[i].get()) {
+            nodeToDiscard.insert(node);
         }
         std::swap(graph_[i], graph.graph_[i]);
         graph.graph_[i].reset();

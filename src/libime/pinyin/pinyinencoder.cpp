@@ -491,10 +491,9 @@ std::vector<char> PinyinEncoder::encodeOneUserPinyin(std::string pinyin) {
     auto graph = parseUserPinyin(std::move(pinyin), PinyinFuzzyFlag::None);
     std::vector<char> result;
     const SegmentGraphNode *node = &graph.start();
-    const SegmentGraphNode *prev = nullptr;
-    while (node->nextSize()) {
-        prev = node;
-        node = &node->nexts().front();
+    while (const auto *next = node->firstNext()) {
+        const auto *prev = node;
+        node = next;
         auto seg = graph.segment(*prev, *node);
         if (seg.empty() || seg[0] == '\'') {
             continue;

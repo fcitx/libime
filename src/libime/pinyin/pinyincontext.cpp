@@ -174,7 +174,7 @@ public:
         if (currentCursor < start) {
             return start;
         }
-        while (segs_.nodes(currentCursor - start).empty() &&
+        while (!segs_.getNode(currentCursor - start) &&
                currentCursor < q->size()) {
             currentCursor += 1;
         }
@@ -720,13 +720,14 @@ void PinyinContext::update() {
             d->ime_->model()->unknownPenalty() / PINYIN_DISTANCE_PENALTY_FACTOR;
         std::vector<size_t> distances(graph.size() + 1, 0);
         for (size_t i = graph.size(); i > 0; i--) {
-            if (graph.nodes(i).empty()) {
+            const auto *graphNode = graph.getNode(i);
+            if (!graphNode) {
                 continue;
             }
-            const auto &graphNode = graph.node(i);
             if (i < graph.size()) {
-                assert(!graphNode.nexts().empty());
-                const auto nextIndex = graphNode.nexts().front().index();
+                const auto *next = graphNode->firstNext();
+                assert(next);
+                const auto nextIndex = next->index();
                 assert(nextIndex > i && nextIndex <= graph.size());
                 distances[i] = distances[nextIndex] + 1;
             }
@@ -739,7 +740,7 @@ void PinyinContext::update() {
             // Enumerate over all the lattice node, if from == bos, this is
             // a dictionary word match.
             // Add all words that does not contain pinyin correction.
-            for (const auto &latticeNode : d->lattice_.nodes(&graphNode)) {
+            for (const auto &latticeNode : d->lattice_.nodes(graphNode)) {
                 if (latticeNode.from() == bos &&
                     !static_cast<const PinyinLatticeNode &>(latticeNode)
                          .isCorrection()) {
@@ -753,7 +754,7 @@ void PinyinContext::update() {
             }
 
             // Filter correction word based on score
-            for (const auto &latticeNode : d->lattice_.nodes(&graphNode)) {
+            for (const auto &latticeNode : d->lattice_.nodes(graphNode)) {
                 if (latticeNode.from() == bos &&
                     static_cast<const PinyinLatticeNode &>(latticeNode)
                         .isCorrection()) {
@@ -769,7 +770,7 @@ void PinyinContext::update() {
             }
 
             // This part is the phrase that's constructable from lattice.
-            for (const auto &latticeNode : d->lattice_.nodes(&graphNode)) {
+            for (const auto &latticeNode : d->lattice_.nodes(graphNode)) {
                 if (latticeNode.from() != bos && latticeNode.score() > min &&
                     latticeNode.score() + d->ime_->maxDistance() > max &&
                     !static_cast<const PinyinLatticeNode &>(latticeNode)

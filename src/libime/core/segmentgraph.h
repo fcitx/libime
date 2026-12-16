@@ -61,6 +61,11 @@ public:
 
     size_t nextSize() const { return childs().size(); }
 
+    const SegmentGraphNode *firstNext() const {
+        const auto &nexts = childs();
+        return nexts.empty() ? nullptr : &castConst(nexts.front());
+    }
+
     SegmentGraphNodeConstRange prevs() const {
         const auto &prevs = parents();
         return boost::make_iterator_range(
@@ -71,6 +76,11 @@ public:
     }
 
     size_t prevSize() const { return parents().size(); }
+
+    const SegmentGraphNode *firstPrev() const {
+        const auto &prevs = parents();
+        return prevs.empty() ? nullptr : &castConst(prevs.front());
+    }
     size_t index() const { return start_; }
 
     bool operator==(const SegmentGraphNode &other) const {
@@ -162,7 +172,8 @@ public:
         const SegmentGraphNode *endNode = &end();
         size_t distance = 0;
         while (pNode != endNode) {
-            pNode = &pNode->nexts().front();
+            pNode = pNode->firstNext();
+            assert(pNode);
             ++distance;
         }
         return distance;
@@ -175,7 +186,7 @@ public:
             if (node->nextSize() != 1) {
                 return false;
             }
-            node = &node->nexts().front();
+            node = node->firstNext();
         }
         return true;
     }
@@ -184,7 +195,7 @@ public:
         std::unordered_set<const SegmentGraphNode *> allNodes;
         for (size_t i = 0, e = size(); i < e; i++) {
             for (const auto &n : nodes(i)) {
-                if (n.nexts().empty() && n != end()) {
+                if (n.nextSize() == 0 && n != end()) {
                     return false;
                 }
                 allNodes.insert(&n);
@@ -255,10 +266,11 @@ public:
                const DiscardCallback &discardCallback = {});
 
     SegmentGraphNode &ensureNode(size_t idx) {
-        if (nodes(idx).empty()) {
+        assert(idx < graph_.size());
+        if (!graph_[idx]) {
             newNode(idx);
         }
-        return mutableNode(idx);
+        return *graph_[idx];
     }
 
     SegmentGraphNodeConstRange nodes(size_t idx) const override {
@@ -268,16 +280,25 @@ public:
         }
         return {};
     }
-    using SegmentGraphBase::node;
+
+    const SegmentGraphNode &node(size_t idx) const {
+        assert(idx < graph_.size() && graph_[idx]);
+        return *graph_[idx];
+    }
+
+    const SegmentGraphNode *getNode(size_t idx) const {
+        assert(idx < graph_.size());
+        return graph_[idx].get();
+    }
 
     // helper for dag style segments
     void addNext(size_t from, size_t to) {
         assert(from < to);
         assert(to <= data().size());
-        if (nodes(from).empty()) {
+        if (!graph_[from]) {
             newNode(from);
         }
-        if (nodes(to).empty()) {
+        if (!graph_[to]) {
             newNode(to);
         }
         graph_[from]->addEdge(*graph_[to]);
@@ -317,8 +338,8 @@ public:
 
         // Otherwise, iterate the prevs of oldEnd, create a edge between all
         // prevs and newEnd, and delete old end.
-        for (auto &prev : node.mutablePrevs()) {
-            prev.addEdge(newEnd);
+        for (auto *ele : node.parents()) {
+            SegmentGraphNode::cast(ele).addEdge(newEnd);
         }
         // Remove the old node.
         graph_[oldSize].reset();
@@ -332,7 +353,8 @@ public:
         auto *pNode = &mutableNode(size());
         const auto *pStart = &start();
         while (pNode != pStart && pNode->index() > idx) {
-            pNode = &pNode->mutablePrevs().front();
+            assert(!pNode->parents().empty());
+            pNode = &SegmentGraphNode::cast(pNode->parents().front());
         }
 
         mutableData().erase(idx);
@@ -363,15 +385,8 @@ private:
     }
 
     SegmentGraphNode &mutableNode(size_t idx) {
-        return mutableNodes(idx).front();
-    }
-
-    SegmentGraphNodeRange mutableNodes(size_t idx) {
-        assert(idx < graph_.size());
-        if (graph_[idx]) {
-            return {graph_[idx].get(), graph_[idx].get() + 1};
-        }
-        return {};
+        assert(idx < graph_.size() && graph_[idx]);
+        return *graph_[idx];
     }
 
     size_t check(const SegmentGraph &graph) const;

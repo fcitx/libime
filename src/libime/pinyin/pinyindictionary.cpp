@@ -62,11 +62,10 @@ constexpr uint32_t pinyinBinaryFormatVersion = 0x2;
 const SegmentGraphNode *prevIsSeparator(const SegmentGraph &graph,
                                         const SegmentGraphNode &node) {
     if (node.prevSize() == 1) {
-        const auto range = node.prevs();
-        const auto &prev = range.front();
-        auto pinyin = graph.segment(prev, node);
+        const auto *prev = node.firstPrev();
+        auto pinyin = graph.segment(*prev, node);
         if (pinyin.starts_with("\'")) {
-            return &prev;
+            return prev;
         }
     }
     return nullptr;

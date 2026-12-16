@@ -137,6 +137,27 @@ void testEmptyAndSelfMerge() {
     FCITX_ASSERT(graph.checkGraph());
 }
 
+void testFirstNextAndPrev() {
+    SegmentGraph empty;
+    FCITX_ASSERT(empty.getNode(0) == &empty.start());
+    FCITX_ASSERT(empty.start().firstNext() == nullptr);
+    FCITX_ASSERT(empty.start().firstPrev() == nullptr);
+
+    auto graph = makeDiamondGraph("aa");
+    FCITX_ASSERT(graph.getNode(0) == &graph.start());
+    FCITX_ASSERT(graph.getNode(1) == &graph.node(1));
+    FCITX_ASSERT(graph.getNode(2) == &graph.end());
+    FCITX_ASSERT(graph.start().firstPrev() == nullptr);
+    FCITX_ASSERT(graph.start().firstNext() == &graph.node(2));
+    FCITX_ASSERT(graph.node(1).firstPrev() == &graph.start());
+    FCITX_ASSERT(graph.node(1).firstNext() == &graph.end());
+    FCITX_ASSERT(graph.end().firstNext() == nullptr);
+    FCITX_ASSERT(graph.end().firstPrev() == &graph.start());
+
+    auto unbranched = makeDiamondGraph("aa", 0);
+    FCITX_ASSERT(unbranched.getNode(1) == nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -144,5 +165,6 @@ int main() {
     testEarliestDifference();
     testChangedEdgesAndText();
     testEmptyAndSelfMerge();
+    testFirstNextAndPrev();
     return 0;
 }

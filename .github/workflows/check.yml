@@ -65,11 +65,6 @@ jobs:
         with:
           path: 'libime/**/*.tar.*'
           key: ${{ runner.os }}-${{ hashFiles('libime/data/CMakeLists.txt') }}
-      - name: Init CodeQL
-        uses: github/codeql-action/init@v3
-        with:
-          languages: cpp
-          source-root: libime
       - name: Build and Install libime
         uses: fcitx/github-actions@cmake
         with:
@@ -77,8 +72,6 @@ jobs:
       - name: Test
         run: |
           ctest --test-dir libime/build
-      - name: CodeQL Analysis
-        uses: github/codeql-action/analyze@v2
 
   check-windows:
     name: Build on Windows

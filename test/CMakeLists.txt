@@ -17,6 +17,7 @@ set(LIBIME_SINGLE_FILE_TEST
 
 if (ENABLE_DATA)
     list(APPEND LIBIME_SINGLE_FILE_TEST
+         testmodel_unit
          testpinyinime_unit
          testdecoder
          testpinyincontext
@@ -39,6 +40,7 @@ set_tests_properties(testsegmentgraph PROPERTIES TIMEOUT 30)
 set_tests_properties(testpinyindictionarygraph PROPERTIES TIMEOUT 30)
 
 if (ENABLE_DATA)
+    add_dependencies(testmodel_unit lm)
     add_dependencies(testpinyinime_unit lm)
     add_dependencies(testdecoder dict lm)
     add_dependencies(testpinyincontext lm)

@@ -22,6 +22,7 @@
 #include "libime/pinyin/pinyindictionary.h"
 #include "libime/pinyin/pinyinime.h"
 #include "libime/pinyin/pinyinmatchstate.h"
+#include "libime/pinyin/shuangpinprofile.h"
 
 using namespace libime;
 
@@ -198,11 +199,95 @@ void testLongConvergingGraph() {
     }
 }
 
+void testLongWordCacheWithSeparators() {
+    PinyinIME ime(std::make_unique<PinyinDictionary>(),
+                  std::make_unique<UserLanguageModel>());
+    ime.setFuzzyFlags(PinyinFuzzyFlag::None);
+    ime.setPartialLongWordLimit(4);
+    for (const auto &[pinyin, word] : {std::pair{"ni", "你"},
+                                       {"hao", "好"},
+                                       {"shi", "世"},
+                                       {"jie", "界"},
+                                       {"ni'hao'shi'jie", "你好世界"},
+                                       {"ni'hao'shi'jie'a", "你好世界啊"}}) {
+        ime.dict()->addWord(PinyinDictionary::SystemDict, pinyin, word, -1.0F);
+    }
+
+    // 3 syllables (< limit 4) must not trigger long-word prediction even when
+    // separators increase SegmentGraph path node count, and cached 3-syllable
+    // lookups without separators must match lookups with separators.
+    PinyinContext c1(&ime);
+    c1.type("ni'hao'shi");
+    FCITX_ASSERT(!c1.candidateSet().contains("你好世界"));
+
+    PinyinContext c2(&ime);
+    c2.type("nihaoshi");
+    FCITX_ASSERT(!c2.candidateSet().contains("你好世界"));
+    c2.erase(1, c2.size());
+    c2.type("i'hao'shi");
+    FCITX_ASSERT(!c2.candidateSet().contains("你好世界"));
+
+    // 4 syllables (>= limit 4) must match 5-syllable long words both with and
+    // without separators.
+    c2.clear();
+    c2.type("nihaoshijie");
+    FCITX_ASSERT(c2.candidateSet().contains("你好世界啊"));
+    c2.erase(1, c2.size());
+    c2.type("i'hao'shi'jie");
+    FCITX_ASSERT(c2.candidateSet().contains("你好世界啊"));
+}
+
+void testDictFlagsAndMidInputInvalidation() {
+    PinyinIME ime(std::make_unique<PinyinDictionary>(),
+                  std::make_unique<UserLanguageModel>());
+    ime.setFuzzyFlags(PinyinFuzzyFlag::Inner);
+    ime.setShuangpinProfile(
+        std::make_shared<ShuangpinProfile>(ShuangpinBuiltinProfile::Xiaohe));
+    for (const auto &[pinyin, word] : {std::pair{"ni", "你"},
+                                       {"hao", "好"},
+                                       {"ma", "吗"},
+                                       {"bing'qi'lin", "冰淇淋"}}) {
+        ime.dict()->addWord(PinyinDictionary::SystemDict, pinyin, word, -1.0F);
+    }
+    ime.dict()->addEmptyDict();
+    const size_t extraIdx = PinyinDictionary::UserDict + 1;
+    ime.dict()->addWord(extraIdx, "ni'hao", "特词", -0.5F);
+
+    PinyinContext c(&ime);
+    c.type("nihao");
+    FCITX_ASSERT(c.candidateSet().contains("特词"));
+
+    // Toggling dictionary flags while input is non-empty must invalidate cached
+    // match/lattice state immediately.
+    ime.dict()->setFlags(extraIdx, PinyinDictFlag::Disabled);
+    FCITX_ASSERT(!c.candidateSet().contains("特词"));
+
+    c.type("ma");
+    ime.dict()->setFlags(extraIdx, PinyinDictFlag::FullMatch);
+    FCITX_ASSERT(!c.candidateSet().contains("特词"));
+
+    c.erase(5, 7);
+    FCITX_ASSERT(c.candidateSet().contains("特词"));
+
+    // Adding a word mid-input must refresh candidates immediately.
+    ime.dict()->addWord(extraIdx, "ni'hao", "新词", -0.5F);
+    FCITX_ASSERT(c.candidateSet().contains("新词"));
+
+    // Switching shuangpin mode mid-input must rebuild graph and lattice.
+    c.clear();
+    c.type("bkqilb");
+    FCITX_ASSERT(!c.candidateSet().contains("冰淇淋"));
+    c.setUseShuangpin(true);
+    FCITX_ASSERT(c.candidateSet().contains("冰淇淋"));
+}
+
 } // namespace
 
 int main() {
     testConvergingPaths();
     testCachedPrefixEdits();
     testLongConvergingGraph();
+    testLongWordCacheWithSeparators();
+    testDictFlagsAndMidInputInvalidation();
     return 0;
 }

@@ -419,8 +419,8 @@ bool PinyinDictionaryPrivate::matchWordsForOnePath(
     // minimumLongWordLength is to prevent algorithm runs too slow.
     const bool matchLongWordEnabled =
         context.partialLongWordLimit_ &&
-        std::max(minimumLongWordLength, context.partialLongWordLimit_) + 1 <=
-            path.path_.size() &&
+        std::max(minimumLongWordLength, context.partialLongWordLimit_) <=
+            path.size() &&
         !path.flags_.test(PinyinDictFlag::FullMatch);
 
     const bool matchLongWord =
@@ -761,11 +761,11 @@ PinyinDictionary::TrieType PinyinDictionary::load(std::istream &in,
 }
 
 void PinyinDictionary::loadText(size_t idx, std::istream &in) {
-    *mutableTrie(idx) = loadTextImpl(in);
+    setTrie(idx, loadTextImpl(in));
 }
 
 void PinyinDictionary::loadBinary(size_t idx, std::istream &in) {
-    *mutableTrie(idx) = loadBinaryImpl(in);
+    setTrie(idx, loadBinaryImpl(in));
 }
 
 void PinyinDictionary::save(size_t idx, const char *filename,
@@ -855,6 +855,9 @@ void PinyinDictionary::setFlags(size_t idx, PinyinDictFlags flags) {
         return;
     }
     d->flags_.resize(dictSize());
-    d->flags_[idx] = flags;
+    if (d->flags_[idx] != flags) {
+        d->flags_[idx] = flags;
+        emit<TrieDictionary::dictionaryChanged>(idx);
+    }
 }
 } // namespace libime

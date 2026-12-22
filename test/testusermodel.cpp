@@ -11,6 +11,8 @@
 #include <list>
 #include <ostream>
 #include <string>
+#include <vector>
+#include <fcitx-utils/log.h>
 #include "libime/core/historybigram.h"
 #include "libime/core/languagemodel.h"
 #include "libime/core/lattice.h"
@@ -38,6 +40,27 @@ int main(int argc, char *argv[]) {
         state = out_state;
         sum += s;
     }
+
+    // wordsScore with many words must not hold dangling pointers to
+    // reallocated internal storage.
+    std::vector<std::string_view> words;
+    for (int i = 0; i < 64; ++i) {
+        words.emplace_back("中国");
+    }
+    model.setCodeExtractor(
+        [](const WordNode *node) -> std::string { return node->word(); });
+    const float ws = model.wordsScore(state, words);
+    float expected = 0.0F;
+    State refState = state;
+    State refOut;
+    std::list<WordNode> refNodes;
+    for (const auto w : words) {
+        refNodes.emplace_back(w, model.index(w));
+        expected += model.score(refState, refNodes.back(), refOut);
+        refState = refOut;
+    }
+    FCITX_ASSERT(std::abs(ws - expected) < 1e-3F) << ws << " != " << expected;
+
     std::cout << sum << std::endl;
 
     return 0;

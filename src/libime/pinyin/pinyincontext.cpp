@@ -198,6 +198,16 @@ public:
         candidatesToCursorSet_.clear();
     }
 
+    void clearContextWordsCache() {
+        // Cached lattice states embed pointers to contextWords_ elements, and
+        // context words are part of the start state of decoding. Invalidate
+        // cached decode state when context words change.
+        lattice_.clear();
+        matchState_.clear();
+        segs_ = SegmentGraph();
+        clearCandidates();
+    }
+
     void updateCandidatesToCursor() const {
         FCITX_Q();
         if (!candidatesToCursorNeedUpdate_) {
@@ -1130,6 +1140,8 @@ void PinyinContext::setContextWords(
 void PinyinContext::clearContextWords() {
     FCITX_D();
     d->contextWords_.clear();
+    d->clearContextWordsCache();
+    update();
 }
 
 void PinyinContext::appendContextWords(
@@ -1146,6 +1158,8 @@ void PinyinContext::appendContextWords(
     while (d->contextWords_.size() > needed) {
         d->contextWords_.pop_front();
     }
+    d->clearContextWordsCache();
+    update();
 }
 
 std::vector<std::string> PinyinContext::contextWords() const {
@@ -1179,6 +1193,8 @@ void PinyinContext::appendContextWordsWithPinyin(
     while (d->contextWords_.size() > needed) {
         d->contextWords_.pop_front();
     }
+    d->clearContextWordsCache();
+    update();
 }
 
 std::vector<HistoryBigram::WordWithCode>

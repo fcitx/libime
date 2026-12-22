@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <iostream>
 #include <memory>
 #include <ostream>
@@ -323,6 +324,54 @@ int main() {
             }
             FCITX_ASSERT(i == 0) << i;
         }
+    }
+
+    // Regression test: context words changes must invalidate cached lattice
+    // states and not leave dangling WordNode pointers in cached State objects.
+    {
+        const std::vector<std::string> pool = {"中国", "北京", "上海", "电脑",
+                                               "键盘", "测试", "语言", "开发"};
+        uint32_t rng = 12345U;
+        auto nextRng = [&rng]() {
+            rng = rng * 1664525U + 1013904223U;
+            return rng >> 16U;
+        };
+        for (int round = 0; round < 8; ++round) {
+            c.clear();
+            c.clearContextWords();
+            c.type("ziran");
+            for (int step = 0; step < 120; ++step) {
+                const auto action = nextRng() % 8U;
+                if (action == 0) {
+                    c.setContextWords({pool[nextRng() % pool.size()],
+                                       pool[nextRng() % pool.size()]});
+                } else if (action == 1) {
+                    c.appendContextWords({pool[nextRng() % pool.size()]});
+                } else if (action == 2) {
+                    c.clearContextWords();
+                } else if (action == 3) {
+                    c.setContextWordsWithPinyin(
+                        {{"电脑", "dian'nao"}, {"键盘", "jian'pan"}});
+                } else if (action == 4) {
+                    c.appendContextWordsWithPinyin(
+                        {{"测试", "ce'shi"}, {"语言", "yu'yan"}});
+                } else if (action == 5) {
+                    c.type(std::string(
+                        1, static_cast<char>('a' + (nextRng() % 26))));
+                } else if (action == 6) {
+                    const auto n = c.candidatesToCursor().size();
+                    if (n > 0) {
+                        c.selectCandidatesToCursor(nextRng() % n);
+                    }
+                } else {
+                    c.backspace();
+                }
+                checkCandidateSet(c);
+                checkCandidatesToCursorSet(c);
+            }
+        }
+        c.clear();
+        c.clearContextWords();
     }
 
     {

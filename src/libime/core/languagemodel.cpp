@@ -99,6 +99,7 @@ float LanguageModelBase::wordsScore(
     State state = _state;
     State outState;
     std::vector<WordNode> nodes;
+    nodes.reserve(words.size());
     for (auto word : words) {
         auto idx = index(word);
         nodes.emplace_back(word, idx);

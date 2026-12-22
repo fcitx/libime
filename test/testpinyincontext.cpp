@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <iostream>
 #include <memory>
 #include <ostream>
@@ -323,6 +324,108 @@ int main() {
             }
             FCITX_ASSERT(i == 0) << i;
         }
+    }
+
+    // Regression test: context words changes must immediately refresh
+    // candidates and invalidate cached lattice states without leaving dangling
+    // WordNode pointers in cached State objects.
+    {
+        c.clear();
+        c.clearContextWords();
+        c.type("ta");
+        FCITX_ASSERT(!c.candidatesToCursor().empty());
+        FCITX_ASSERT(c.candidatesToCursor().front().toString() != "她");
+        c.setContextWords({"他", "爱"});
+        FCITX_ASSERT(!c.candidatesToCursor().empty());
+        FCITX_ASSERT(c.candidatesToCursor().front().toString() == "她");
+        c.clearContextWords();
+        FCITX_ASSERT(!c.candidatesToCursor().empty());
+        FCITX_ASSERT(c.candidatesToCursor().front().toString() != "她");
+        c.setContextWords({"他", "爱"});
+        FCITX_ASSERT(c.candidatesToCursor().front().toString() == "她");
+        c.setContextWords({});
+        FCITX_ASSERT(c.candidatesToCursor().front().toString() != "她");
+
+        // Partial selection with a shared syllable prefix must not reuse stale
+        // cached start states for the remaining segments.
+        c.clear();
+        c.clearContextWords();
+        c.type("zijiziji");
+        size_t zijiIdx = 0;
+        for (const auto &candidate : c.candidates()) {
+            if (candidate.toString() == "字迹") {
+                break;
+            }
+            ++zijiIdx;
+        }
+        FCITX_ASSERT(zijiIdx < c.candidates().size());
+        c.select(zijiIdx);
+        FCITX_ASSERT(!c.selected());
+
+        PinyinContext refContext(&ime);
+        refContext.setContextWordsWithPinyin(c.selectedWordsWithPinyin());
+        refContext.type("ziji");
+        FCITX_ASSERT(c.candidates().size() == refContext.candidates().size());
+        for (size_t idx = 0; idx < c.candidates().size(); ++idx) {
+            FCITX_ASSERT(c.candidates()[idx].toString() ==
+                         refContext.candidates()[idx].toString());
+            FCITX_ASSERT(std::abs(c.candidates()[idx].score() -
+                                  refContext.candidates()[idx].score()) <
+                         1e-4F);
+        }
+
+        auto encodePy = [](std::string_view py) {
+            auto encoded = PinyinEncoder::encodeFullPinyin(py);
+            return std::string(encoded.data(), encoded.size());
+        };
+        const auto dianNaoPy = encodePy("dian'nao");
+        const auto jianPanPy = encodePy("jian'pan");
+        const auto ceShiPy = encodePy("ce'shi");
+        const auto yuYanPy = encodePy("yu'yan");
+
+        const std::vector<std::string> pool = {"中国", "北京", "上海", "电脑",
+                                               "键盘", "测试", "语言", "开发"};
+        uint32_t rng = 12345U;
+        auto nextRng = [&rng]() {
+            rng = rng * 1664525U + 1013904223U;
+            return rng >> 16U;
+        };
+        for (int round = 0; round < 8; ++round) {
+            c.clear();
+            c.clearContextWords();
+            c.type("ziran");
+            for (int step = 0; step < 120; ++step) {
+                const auto action = nextRng() % 8U;
+                if (action == 0) {
+                    c.setContextWords({pool[nextRng() % pool.size()],
+                                       pool[nextRng() % pool.size()]});
+                } else if (action == 1) {
+                    c.appendContextWords({pool[nextRng() % pool.size()]});
+                } else if (action == 2) {
+                    c.clearContextWords();
+                } else if (action == 3) {
+                    c.setContextWordsWithPinyin(
+                        {{"电脑", dianNaoPy}, {"键盘", jianPanPy}});
+                } else if (action == 4) {
+                    c.appendContextWordsWithPinyin(
+                        {{"测试", ceShiPy}, {"语言", yuYanPy}});
+                } else if (action == 5) {
+                    c.type(std::string(
+                        1, static_cast<char>('a' + (nextRng() % 26))));
+                } else if (action == 6) {
+                    const auto n = c.candidatesToCursor().size();
+                    if (n > 0) {
+                        c.selectCandidatesToCursor(nextRng() % n);
+                    }
+                } else {
+                    c.backspace();
+                }
+                checkCandidateSet(c);
+                checkCandidatesToCursorSet(c);
+            }
+        }
+        c.clear();
+        c.clearContextWords();
     }
 
     {

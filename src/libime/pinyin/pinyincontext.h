@@ -134,7 +134,13 @@ public:
 
     PinyinIME *ime() const;
 
-    /// Opaque language model state.
+    /**
+     * Opaque language model state for the current context and selection.
+     *
+     * Note: The returned State may reference internal nodes of this
+     * PinyinContext and becomes invalid when context words, selection, or the
+     * input buffer are modified or cleared.
+     */
     State state() const;
 
     /**

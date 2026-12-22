@@ -273,6 +273,24 @@ void testDictFlagsAndMidInputInvalidation() {
     ime.dict()->addWord(extraIdx, "ni'hao", "新词", -0.5F);
     FCITX_ASSERT(c.candidateSet().contains("新词"));
 
+    // Removing dictionaries mid-input must drop their candidates immediately
+    // and not leave dangling trie pointers on subsequent incremental edits.
+    ime.dict()->setFlags(extraIdx, PinyinDictFlag::NoFlag);
+    ime.dict()->addEmptyDict();
+    ime.dict()->addWord(extraIdx + 1, "ni'hao", "次词", -0.5F);
+    c.clear();
+    c.type("ni");
+    ime.dict()->removeFrom(extraIdx);
+    c.type("hao");
+    FCITX_ASSERT(!c.candidateSet().contains("特词"));
+    FCITX_ASSERT(!c.candidateSet().contains("新词"));
+    FCITX_ASSERT(!c.candidateSet().contains("次词"));
+    FCITX_ASSERT(c.candidateSet().contains("你"));
+    c.erase(1, c.size());
+    c.type("ihao");
+    FCITX_ASSERT(!c.candidateSet().contains("特词"));
+    FCITX_ASSERT(c.candidateSet().contains("你"));
+
     // Switching shuangpin mode mid-input must rebuild graph and lattice.
     c.clear();
     c.type("bkqilb");

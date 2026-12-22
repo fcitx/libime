@@ -287,6 +287,9 @@ void PinyinDictionaryPrivate::addEmptyMatch(
                 continue;
             }
             const auto &trie = *q->trie(i);
+            if (trie.empty()) {
+                continue;
+            }
             currentMatches.emplace_back(&trie, 0, vec, flags_[i]);
             currentMatches.back().triePositions().emplace_back(0, 0);
         }
@@ -659,6 +662,9 @@ void PinyinDictionary::matchWords(const char *data, size_t size,
             continue;
         }
         const auto &trie = *this->trie(i);
+        if (trie.empty()) {
+            continue;
+        }
         nodes.emplace_back(&trie, 0);
     }
     for (size_t i = 0; i <= size && !nodes.empty(); i++) {
@@ -699,6 +705,9 @@ void PinyinDictionary::matchWordsPrefix(const char *data, size_t size,
             continue;
         }
         const auto &trie = *this->trie(i);
+        if (trie.empty()) {
+            continue;
+        }
         nodes.emplace_back(&trie, 0);
     }
     for (size_t i = 0; i < size && !nodes.empty(); i++) {

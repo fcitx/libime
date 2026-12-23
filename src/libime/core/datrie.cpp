@@ -263,13 +263,15 @@ public:
 
     size_t capacity() const { return m_array.size(); }
 
-    void clear() {
+    void clear(bool shrink) {
         init();
-        m_array.shrink_to_fit();
-        m_block.shrink_to_fit();
-        m_tail.shrink_to_fit();
-        m_ninfo.shrink_to_fit();
-        m_tail0.shrink_to_fit();
+        if (shrink) {
+            m_array.shrink_to_fit();
+            m_block.shrink_to_fit();
+            m_tail.shrink_to_fit();
+            m_ninfo.shrink_to_fit();
+            m_tail0.shrink_to_fit();
+        }
     }
 
     size_t num_keys() const {
@@ -1077,7 +1079,7 @@ DATrie<T> &DATrie<T>::operator=(const DATrie<T> &other) {
 
 template <typename T>
 void DATrie<T>::load(std::istream &in) {
-    clear();
+    clear(/*shrink=*/false);
     d->open(in);
 }
 
@@ -1207,7 +1209,12 @@ int32_t DATrie<T>::traverseRaw(const char *key, size_t len,
 
 template <typename T>
 void DATrie<T>::clear() {
-    d->clear();
+    clear(true);
+}
+
+template <typename T>
+void DATrie<T>::clear(bool shrink) {
+    d->clear(shrink);
 }
 
 template <typename T>

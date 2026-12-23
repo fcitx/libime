@@ -47,6 +47,9 @@ void TrieDictionary::removeFrom(size_t idx) {
     }
 
     for (auto i = idx; i < d->tries_.size(); i++) {
+        d->tries_[i].clear(/*shrink=*/false);
+    }
+    for (auto i = idx; i < d->tries_.size(); i++) {
         emit<TrieDictionary::dictionaryChanged>(i);
     }
     d->tries_.erase(d->tries_.begin() + idx, d->tries_.end());

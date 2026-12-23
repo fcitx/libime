@@ -489,6 +489,12 @@ PinyinContext::PinyinContext(PinyinIME *ime)
             [this](size_t) {
                 FCITX_D();
                 d->matchState_.clear();
+                if (!empty() && !selected()) {
+                    d->clearCandidates();
+                    d->lattice_.clear();
+                    d->segs_ = SegmentGraph();
+                    update();
+                }
             }));
 }
 
@@ -496,8 +502,17 @@ PinyinContext::~PinyinContext() {}
 
 void PinyinContext::setUseShuangpin(bool sp) {
     FCITX_D();
+    if (d->sp_ == sp) {
+        return;
+    }
     d->sp_ = sp;
     d->matchState_.clear();
+    if (!empty() && !selected()) {
+        d->clearCandidates();
+        d->lattice_.clear();
+        d->segs_ = SegmentGraph();
+        update();
+    }
 }
 
 bool PinyinContext::useShuangpin() const {

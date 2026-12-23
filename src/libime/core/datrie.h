@@ -164,6 +164,13 @@ public:
         return foreach(prefix.data(), prefix.size(), func, pos);
     }
     void clear();
+    /**
+     * Clear the trie, optionally shrinking internal buffers to fit.
+     *
+     * @param shrink whether to shrink allocated buffers after clearing.
+     * @since 1.1.19
+     */
+    void clear(bool shrink);
     void shrink_tail();
 
     static bool isValid(value_type v);

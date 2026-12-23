@@ -69,6 +69,15 @@ int main() {
         FCITX_ASSERT(trie.isNoPath(result));
         trie.erase(pos);
         FCITX_ASSERT(trie.size() == 4);
+
+        trie.clear(/*shrink=*/false);
+        FCITX_ASSERT(trie.empty());
+        FCITX_ASSERT(trie.size() == 0);
+        trie.set("aaaa", 2.0F);
+        FCITX_ASSERT(!trie.empty());
+        FCITX_ASSERT(trie.exactMatchSearch("aaaa") == 2.0F);
+        trie.clear();
+        FCITX_ASSERT(trie.empty());
     }
     return 0;
 }

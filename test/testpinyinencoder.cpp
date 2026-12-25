@@ -310,12 +310,27 @@ int main() {
           {"ji", "neng"});
     check("jineng", {PinyinFuzzyFlag::Inner, PinyinFuzzyFlag::InnerShort},
           {"jin", "eng"});
+    check("chengong", PinyinFuzzyFlag::None, {"chen", "gong"});
+    checkNot("chengong", PinyinFuzzyFlag::None, {"cheng", "o", "ng"});
     check("chengong", {PinyinFuzzyFlag::Inner, PinyinFuzzyFlag::InnerShort},
           {"chen", "gong"});
+    checkNot("chengong", {PinyinFuzzyFlag::Inner, PinyinFuzzyFlag::InnerShort},
+             {"cheng", "o", "ng"});
     checkNot("chengong", {PinyinFuzzyFlag::Inner, PinyinFuzzyFlag::InnerShort},
              {"chen", "g", "o", "ng"});
     checkNot("chengong", {PinyinFuzzyFlag::Inner, PinyinFuzzyFlag::InnerShort},
              {"che", "n", "gong"});
+    checkNot("xiangong", PinyinFuzzyFlag::None, {"xiang", "o", "ng"});
+    check("manong", PinyinFuzzyFlag::None, {"ma", "nong"});
+    checkNot("manong", PinyinFuzzyFlag::None, {"man", "o", "ng"});
+    check("erong", PinyinFuzzyFlag::None, {"e", "rong"});
+    checkNot("erong", PinyinFuzzyFlag::None, {"er", "o", "ng"});
+    check("chengo", PinyinFuzzyFlag::None, {"cheng", "o"});
+    check("chengon", PinyinFuzzyFlag::None, {"cheng", "o", "n"});
+    check("chengon", PinyinFuzzyFlag::CommonTypo, {"chen", "gon"});
+    checkNot("chengon", PinyinFuzzyFlag::CommonTypo, {"cheng", "o", "n"});
+    check("chengou", PinyinFuzzyFlag::None, {"chen", "gou"});
+    check("chengou", PinyinFuzzyFlag::None, {"cheng", "ou"});
 
     {
         PinyinCorrectionProfile profile(BuiltinPinyinCorrectionProfile::Qwerty);

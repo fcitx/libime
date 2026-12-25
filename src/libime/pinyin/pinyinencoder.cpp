@@ -333,13 +333,8 @@ PinyinEncoder::parseUserPinyin(std::string userPinyin,
                             for (const auto &innerSeg : iter->second) {
                                 result.addNext(top,
                                                top + innerSeg.first.size());
-                                // Skip "n", in case n can have a better match.
-                                if (innerSeg.second == "n") {
-                                    q.push(top + innerSeg.first.size());
-                                } else {
-                                    result.addNext(top + innerSeg.first.size(),
-                                                   top + nextSize[i]);
-                                }
+                                result.addNext(top + innerSeg.first.size(),
+                                               top + nextSize[i]);
                             }
                         }
                     } else if (nextPinyin.size() == 2 &&

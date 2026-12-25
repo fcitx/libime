@@ -226,7 +226,8 @@ const InnerSegmentMap &getInnerSegmentV2() {
                 }
                 auto part1 = entry.pinyinView().substr(0, i);
                 auto part2 = entry.pinyinView().substr(i);
-                if (part2 == "ng") {
+                if (part2 == "ng" || part2 == "m" || part2 == "n" ||
+                    part2 == "r") {
                     continue;
                 }
                 auto range1 = pinyinMap.equal_range(part1);

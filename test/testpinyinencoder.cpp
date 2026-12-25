@@ -50,6 +50,28 @@ void check(std::string py, PinyinFuzzyFlags flags,
     dfs(PinyinEncoder::parseUserPinyin(std::move(py), flags), expectedMatch);
 }
 
+void checkNot(std::string py, PinyinFuzzyFlags flags,
+              const std::vector<std::string> &unexpectedMatch) {
+    auto segs = PinyinEncoder::parseUserPinyin(std::move(py), flags);
+    FCITX_ASSERT(segs.checkGraph());
+    bool found = false;
+    segs.dfs([&found, &unexpectedMatch](const SegmentGraphBase &segs,
+                                        const std::vector<size_t> &path) {
+        size_t start = 0;
+        std::vector<std::string> result;
+        for (auto end : path) {
+            result.push_back(std::string(segs.segment(start, end)));
+            start = end;
+        }
+        if (result == unexpectedMatch) {
+            found = true;
+            return false;
+        }
+        return true;
+    });
+    FCITX_ASSERT(!found) << segs.data() << " " << unexpectedMatch;
+}
+
 int main() {
     check("wa'nan'''", PinyinFuzzyFlag::None, {"wa", "'", "nan", "'''"});
     check("lvenu", PinyinFuzzyFlag::None, {"lve", "nu"});
@@ -264,6 +286,36 @@ int main() {
     check("jiao", PinyinFuzzyFlag::Inner, {"jiao"});
     check("jiao", PinyinFuzzyFlag::Inner, {"ji", "ao"});
     check("jiao", PinyinFuzzyFlag::Inner, {"jia", "o"});
+
+    check("chen", {PinyinFuzzyFlag::Inner, PinyinFuzzyFlag::InnerShort},
+          {"chen"});
+    checkNot("chen", {PinyinFuzzyFlag::Inner, PinyinFuzzyFlag::InnerShort},
+             {"che", "n"});
+    checkNot("ban", {PinyinFuzzyFlag::Inner, PinyinFuzzyFlag::InnerShort},
+             {"ba", "n"});
+    checkNot("xian", {PinyinFuzzyFlag::Inner, PinyinFuzzyFlag::InnerShort},
+             {"xia", "n"});
+    check("din", PinyinFuzzyFlag::CommonTypo, {"di", "n"});
+    check("bon", PinyinFuzzyFlag::CommonTypo, {"bo", "n"});
+    check("won", PinyinFuzzyFlag::CommonTypo, {"wo", "n"});
+    check("chenei", {PinyinFuzzyFlag::Inner, PinyinFuzzyFlag::InnerShort},
+          {"che", "nei"});
+    check("chenei", {PinyinFuzzyFlag::Inner, PinyinFuzzyFlag::InnerShort},
+          {"chen", "ei"});
+    check("renao", {PinyinFuzzyFlag::Inner, PinyinFuzzyFlag::InnerShort},
+          {"re", "nao"});
+    check("renao", {PinyinFuzzyFlag::Inner, PinyinFuzzyFlag::InnerShort},
+          {"ren", "ao"});
+    check("jineng", {PinyinFuzzyFlag::Inner, PinyinFuzzyFlag::InnerShort},
+          {"ji", "neng"});
+    check("jineng", {PinyinFuzzyFlag::Inner, PinyinFuzzyFlag::InnerShort},
+          {"jin", "eng"});
+    check("chengong", {PinyinFuzzyFlag::Inner, PinyinFuzzyFlag::InnerShort},
+          {"chen", "gong"});
+    checkNot("chengong", {PinyinFuzzyFlag::Inner, PinyinFuzzyFlag::InnerShort},
+             {"chen", "g", "o", "ng"});
+    checkNot("chengong", {PinyinFuzzyFlag::Inner, PinyinFuzzyFlag::InnerShort},
+             {"che", "n", "gong"});
 
     {
         PinyinCorrectionProfile profile(BuiltinPinyinCorrectionProfile::Qwerty);

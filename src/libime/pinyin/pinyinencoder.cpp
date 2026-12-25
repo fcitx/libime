@@ -277,19 +277,34 @@ PinyinEncoder::parseUserPinyin(std::string userPinyin,
                                                   fuzzyFlags, pinyinMap);
                     auto nextMatchAlt = longestMatch(iter + str.size() - 1, end,
                                                      fuzzyFlags, pinyinMap);
+                    auto matchSize = str.size() + nextMatch.match.size();
                     auto matchSizeAlt =
                         str.size() - 1 + nextMatchAlt.match.size();
 
-                    // comparator is (validPinyin, whole size>= lhs pinyin,
-                    // isCompletePinyin) validPinyin means it's at least
-                    // some pinyin, instead of things startsWith i,u,v.
-                    // Since longestMatch will now treat string startsWith
-                    // iuv a whole segment, we need to compare validity
-                    // before the length. If whole size is equal to lhs
-                    // pinyin, then it should be handled by inner segement
-                    // flag.
+                    // Compare the two ways to split at this boundary:
+                    //   lhs: str + nextMatch (keep full str)
+                    //   rhs: str[0:-1] + nextMatchAlt (shift last char to next)
+                    // Both sides are kept when compare == compareAlt.
+                    //
+                    // Each tuple has three boolean fields compared in priority
+                    // order:
+                    // 1. valid: whether the following segment is a valid pinyin
+                    //    or initial (rather than an invalid sequence such as
+                    //    one starting with i/u/v). Checked first because
+                    //    longestMatch consumes an entire invalid i/u/v run as
+                    //    one segment.
+                    // 2. lengthOk:
+                    //    - lhs: matchSize >= matchSizeAlt, so lhs does not tie
+                    //      when rhs covers strictly more characters (e.g.
+                    //      "cheng|o" vs "chen|gong").
+                    //    - rhs: matchSizeAlt > str.size(), so a split that only
+                    //      re-segments inside str (e.g. "hua" -> "hu|a") is
+                    //      left to Inner/InnerShort instead of boundary split.
+                    // 3. isCompletePinyin: prefer a complete pinyin over a bare
+                    //    initial (or m/n/r).
                     std::tuple<bool, bool, bool> compare(
-                        nextMatch.valid, true, nextMatch.isCompletePinyin);
+                        nextMatch.valid, matchSize >= matchSizeAlt,
+                        nextMatch.isCompletePinyin);
                     std::tuple<bool, bool, bool> compareAlt(
                         nextMatchAlt.valid, matchSizeAlt > str.size(),
                         nextMatchAlt.isCompletePinyin);

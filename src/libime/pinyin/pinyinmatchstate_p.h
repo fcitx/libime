@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -84,7 +85,9 @@ struct MatchedPinyinPath {
 
 class PinyinStringHasher {
 public:
-    explicit PinyinStringHasher(const SegmentGraph &graph) : graph_(graph) {}
+    explicit PinyinStringHasher(const SegmentGraph &graph,
+                                const PinyinContext *context = nullptr)
+        : graph_(graph), context_(context) {}
 
     using is_transparent = void;
 
@@ -98,60 +101,20 @@ public:
         return seed;
     }
 
-    std::string stringFor(const SegmentGraphPath &path) const {
-        std::string result;
-        result.reserve(path.size() + path.back()->index() -
-                       path.front()->index() + 1);
-        const auto &data = graph_.data();
-        auto iter = path.begin();
-        while (iter + 1 < path.end()) {
-            auto begin = (*iter)->index();
-            auto end = (*std::next(iter))->index();
-            iter++;
-            if (data[begin] == '\'') {
-                continue;
-            }
-            while (begin < end) {
-                result.push_back(data[begin]);
-                begin++;
-            }
-            result.push_back('|');
-        }
-        return result;
-    }
+    std::string stringFor(const SegmentGraphPath &path) const;
 
-    size_t operator()(const SegmentGraphPath &path) const {
-        if (path.size() <= 1) {
-            return 0;
-        }
-
-        boost::hash<char> hasher;
-        size_t seed = 0;
-        const auto &data = graph_.data();
-        auto iter = path.begin();
-        while (iter + 1 < path.end()) {
-            auto begin = (*iter)->index();
-            auto end = (*std::next(iter))->index();
-            iter++;
-            if (data[begin] == '\'') {
-                continue;
-            }
-            while (begin < end) {
-                boost::hash_combine(seed, hasher(data[begin]));
-                begin++;
-            }
-            boost::hash_combine(seed, hasher('|'));
-        }
-        return seed;
-    }
+    size_t operator()(const SegmentGraphPath &path) const;
 
 private:
     const SegmentGraph &graph_;
+    const PinyinContext *context_ = nullptr;
 };
 
 class PinyinStringEqual {
 public:
-    explicit PinyinStringEqual(const SegmentGraph &graph) : graph_(graph) {}
+    explicit PinyinStringEqual(const SegmentGraph &graph,
+                               const PinyinContext *context = nullptr)
+        : graph_(graph), context_(context) {}
 
     using is_transparent = void;
 
@@ -159,39 +122,7 @@ public:
         return lhs == rhs;
     }
 
-    bool operator()(const SegmentGraphPath &path, const std::string &s) const {
-        if (path.size() <= 1) {
-            return false;
-        }
-
-        auto is = s.begin();
-        const auto &data = graph_.data();
-        auto iter = path.begin();
-        while (iter + 1 < path.end() && is != s.end()) {
-            auto begin = (*iter)->index();
-            auto end = (*std::next(iter))->index();
-            iter++;
-            if (data[begin] == '\'') {
-                continue;
-            }
-            while (begin < end && is != s.end()) {
-                if (*is != data[begin]) {
-                    return false;
-                }
-                is++;
-                begin++;
-            }
-            if (begin != end) {
-                return false;
-            }
-
-            if (is == s.end() || *is != '|') {
-                return false;
-            }
-            is++;
-        }
-        return iter + 1 == path.end() && is == s.end();
-    }
+    bool operator()(const SegmentGraphPath &path, const std::string &s) const;
 
     bool operator()(const std::string &s, const SegmentGraphPath &path) const {
         return (*this)(path, s);
@@ -199,6 +130,7 @@ public:
 
 private:
     const SegmentGraph &graph_;
+    const PinyinContext *context_ = nullptr;
 };
 
 // A list of all search paths
@@ -225,11 +157,126 @@ class PinyinMatchStatePrivate {
 public:
     PinyinMatchStatePrivate(PinyinContext *context) : context_(context) {}
 
+    static std::optional<PinyinSyllable>
+    findPinnedSyllable(const PinyinContext *context, size_t start, size_t end);
+
     PinyinContext *context_;
     NodeToMatchedPinyinPathsMap matchedPaths_;
     PinyinTrieNodeCache nodeCacheMap_;
     PinyinMatchResultCache matchCacheMap_;
 };
+
+inline std::string
+PinyinStringHasher::stringFor(const SegmentGraphPath &path) const {
+    std::string result;
+    result.reserve(path.size() + path.back()->index() - path.front()->index() +
+                   1);
+    const auto &data = graph_.data();
+    auto iter = path.begin();
+    while (iter + 1 < path.end()) {
+        auto begin = (*iter)->index();
+        auto end = (*std::next(iter))->index();
+        iter++;
+        if (const auto syl = PinyinMatchStatePrivate::findPinnedSyllable(
+                context_, begin, end)) {
+            result.push_back('\x01');
+            result.push_back(static_cast<char>(syl->initial()));
+            result.push_back(static_cast<char>(syl->final()));
+            result.push_back('|');
+            continue;
+        }
+        if (data[begin] == '\'') {
+            continue;
+        }
+        while (begin < end) {
+            result.push_back(data[begin]);
+            begin++;
+        }
+        result.push_back('|');
+    }
+    return result;
+}
+
+inline size_t
+PinyinStringHasher::operator()(const SegmentGraphPath &path) const {
+    if (path.size() <= 1) {
+        return 0;
+    }
+
+    boost::hash<char> hasher;
+    size_t seed = 0;
+    const auto &data = graph_.data();
+    auto iter = path.begin();
+    while (iter + 1 < path.end()) {
+        auto begin = (*iter)->index();
+        auto end = (*std::next(iter))->index();
+        iter++;
+        if (const auto syl = PinyinMatchStatePrivate::findPinnedSyllable(
+                context_, begin, end)) {
+            boost::hash_combine(seed, hasher('\x01'));
+            boost::hash_combine(seed,
+                                hasher(static_cast<char>(syl->initial())));
+            boost::hash_combine(seed, hasher(static_cast<char>(syl->final())));
+            boost::hash_combine(seed, hasher('|'));
+            continue;
+        }
+        if (data[begin] == '\'') {
+            continue;
+        }
+        while (begin < end) {
+            boost::hash_combine(seed, hasher(data[begin]));
+            begin++;
+        }
+        boost::hash_combine(seed, hasher('|'));
+    }
+    return seed;
+}
+
+inline bool PinyinStringEqual::operator()(const SegmentGraphPath &path,
+                                          const std::string &s) const {
+    if (path.size() <= 1) {
+        return false;
+    }
+
+    auto is = s.begin();
+    const auto &data = graph_.data();
+    auto iter = path.begin();
+    while (iter + 1 < path.end() && is != s.end()) {
+        auto begin = (*iter)->index();
+        auto end = (*std::next(iter))->index();
+        iter++;
+        if (const auto syl = PinyinMatchStatePrivate::findPinnedSyllable(
+                context_, begin, end)) {
+            if (std::distance(is, s.end()) < 4 || *is != '\x01' ||
+                *(is + 1) != static_cast<char>(syl->initial()) ||
+                *(is + 2) != static_cast<char>(syl->final()) ||
+                *(is + 3) != '|') {
+                return false;
+            }
+            is += 4;
+            continue;
+        }
+        if (data[begin] == '\'') {
+            continue;
+        }
+        while (begin < end && is != s.end()) {
+            if (*is != data[begin]) {
+                return false;
+            }
+            is++;
+            begin++;
+        }
+        if (begin != end) {
+            return false;
+        }
+
+        if (is == s.end() || *is != '|') {
+            return false;
+        }
+        is++;
+    }
+    return iter + 1 == path.end() && is == s.end();
+}
 } // namespace libime
 
 #endif // _FCITX_LIBIME_PINYIN_PINYINMATCHSTATE_P_H_

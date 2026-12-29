@@ -19,14 +19,18 @@
 #include <libime/core/languagemodel.h>
 #include <libime/core/lattice.h>
 #include <libime/pinyin/libimepinyin_export.h>
+#include <libime/pinyin/pinyinencoder.h>
 #include "libime/core/historybigram.h"
 
 namespace libime {
 class PinyinIME;
 class PinyinContextPrivate;
+class PinyinMatchStatePrivate;
 enum class PinyinPreeditMode;
 
 class LIBIMEPINYIN_EXPORT PinyinContext : public InputBuffer {
+    friend class PinyinMatchStatePrivate;
+
 public:
     PinyinContext(PinyinIME *ime);
     virtual ~PinyinContext();
@@ -63,6 +67,26 @@ public:
     void selectCandidatesToCursor(size_t idx);
     void cancel();
     bool cancelTill(size_t pos);
+
+    /**
+     * Whether cancel() has any selection or pinned pinyin to undo.
+     */
+    bool canCancel() const;
+
+    /**
+     * Pin the next inputLength bytes starting after the current selected and
+     * pinned prefix to a specific syllable.
+     *
+     * Requires inputLength > 0, pinnedEnd + inputLength <= size(), no separator
+     * inside the range, and a valid syllable.
+     */
+    bool pinPinyin(size_t inputLength, PinyinSyllable syllable);
+
+    /**
+     * Return candidate (inputLength, syllable) pairs starting after the current
+     * selected and pinned prefix, ordered by lattice score.
+     */
+    std::vector<std::pair<size_t, PinyinSyllable>> candidatePinyins() const;
 
     /**
      * Create a custom selection

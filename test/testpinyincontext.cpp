@@ -26,6 +26,7 @@
 #include "libime/pinyin/pinyindictionary.h"
 #include "libime/pinyin/pinyinencoder.h"
 #include "libime/pinyin/pinyinime.h"
+#include "libime/pinyin/shuangpinprofile.h"
 #include "testdir.h"
 
 using namespace libime;
@@ -535,6 +536,358 @@ int main() {
             }
         }
         FCITX_ASSERT(checkedTruncatedPrefix);
+    }
+
+    // Pinned pinyin support, unified action stack (select + pin +
+    // cancel/erase/setCursor), and pin behavior for Full Pinyin and Shuangpin.
+    {
+        c.clear();
+        c.clearContextWords();
+        auto savedFlags = ime.fuzzyFlags();
+
+        // Sequential prefix pinning in Full Pinyin ("wofangan" -> pin "wo",
+        // then "fan").
+        ime.setFuzzyFlags(PinyinFuzzyFlag::None);
+        c.setUseShuangpin(false);
+        c.type("wofangan");
+        const PinyinSyllable sylWo(PinyinInitial::W, PinyinFinal::O);
+        const PinyinSyllable sylFan(PinyinInitial::F, PinyinFinal::AN);
+        const PinyinSyllable sylFang(PinyinInitial::F, PinyinFinal::ANG);
+        const PinyinSyllable sylGan(PinyinInitial::G, PinyinFinal::AN);
+
+        auto candPy0 = c.candidatePinyins();
+        FCITX_ASSERT(candPy0 == (std::vector<std::pair<size_t, PinyinSyllable>>{
+                                    {2, sylWo}}));
+
+        FCITX_ASSERT(c.pinPinyin(2, sylWo));
+        FCITX_ASSERT(c.canCancel());
+        FCITX_ASSERT(c.selectedLength() == 0);
+
+        // After pinning "wo", candidatePinyins() returns both "fang" and "fan"
+        // from segs_ + lattice_ (without dead-end "fa" / "f").
+        auto candPy2 = c.candidatePinyins();
+        FCITX_ASSERT(
+            std::ranges::find(candPy2, std::pair<size_t, PinyinSyllable>{
+                                           4, sylFang}) != candPy2.end());
+        FCITX_ASSERT(
+            std::ranges::find(candPy2, std::pair<size_t, PinyinSyllable>{
+                                           3, sylFan}) != candPy2.end());
+        FCITX_ASSERT(candPy2.size() == 2) << candPy2.size();
+
+        FCITX_ASSERT(c.pinPinyin(3, sylFan));
+        FCITX_ASSERT(c.candidateSet().contains("我反感"))
+            << c.sentence() << " " << c.preedit(PinyinPreeditMode::Pinyin);
+        FCITX_ASSERT(!c.candidateSet().contains("我方案"));
+        FCITX_ASSERT(c.preedit(PinyinPreeditMode::Pinyin) == "wo fan gan")
+            << c.preedit(PinyinPreeditMode::Pinyin);
+
+        // Pinning validation negative cases.
+        FCITX_ASSERT(!c.pinPinyin(0, sylGan));
+        FCITX_ASSERT(!c.pinPinyin(99, sylGan));
+        FCITX_ASSERT(!c.pinPinyin(
+            1, PinyinSyllable(PinyinInitial::Invalid, PinyinFinal::A)));
+        FCITX_ASSERT(!c.pinPinyin(
+            1, PinyinSyllable(PinyinInitial::Zero, PinyinFinal::Invalid)));
+        FCITX_ASSERT(
+            !c.pinPinyin(1, PinyinSyllable(PinyinInitial::B, PinyinFinal::V)));
+
+        // Interleaved stack: Pin(wo) -> Pin(fan) -> Select("我") -> Pin(gan).
+        // Selecting "我" keeps subsequent Pin(fan) active!
+        size_t woIdx = 0;
+        for (; woIdx < c.candidates().size(); ++woIdx) {
+            if (c.candidates()[woIdx].toString() == "我") {
+                break;
+            }
+        }
+        FCITX_ASSERT(woIdx < c.candidates().size());
+        c.select(woIdx);
+        FCITX_ASSERT(c.selectedLength() == 2);
+        FCITX_ASSERT(c.selectedSentence() == "我");
+        FCITX_ASSERT(c.candidateSet().contains("反感"));
+        FCITX_ASSERT(!c.candidateSet().contains("方案"));
+
+        FCITX_ASSERT(c.pinPinyin(3, sylGan));
+        // Nothing left after pinning all 8 bytes.
+        FCITX_ASSERT(c.candidatePinyins().empty());
+        FCITX_ASSERT(!c.pinPinyin(1, sylGan));
+
+        // LIFO cancel: unpin gan -> unselect "我" (restores wo!) -> unpin fan
+        // -> unpin wo.
+        c.cancel();
+        FCITX_ASSERT(c.selectedLength() == 2);
+        FCITX_ASSERT(c.candidateSet().contains("反感"));
+        FCITX_ASSERT(!c.candidateSet().contains("方案"));
+
+        c.cancel();
+        FCITX_ASSERT(c.selectedLength() == 0);
+        FCITX_ASSERT(c.candidateSet().contains("我反感"));
+        FCITX_ASSERT(!c.candidateSet().contains("我方案"));
+
+        c.cancel();
+        FCITX_ASSERT(c.canCancel());
+
+        c.cancel();
+        FCITX_ASSERT(!c.canCancel());
+
+        // Cursor invariant: pinnedEnd <= cursor.
+        // Moving cursor left cancels pins (and selections) past cursor;
+        // pinning past cursor advances cursor to pinnedEnd.
+        c.clear();
+        c.type("wofangan");
+        c.setCursor(1);
+        FCITX_ASSERT(c.pinPinyin(2, sylWo));
+        FCITX_ASSERT(c.cursor() == 2);
+        c.setCursor(8);
+        FCITX_ASSERT(c.pinPinyin(3, sylFan));
+        woIdx = 0;
+        for (; woIdx < c.candidates().size(); ++woIdx) {
+            if (c.candidates()[woIdx].toString() == "我") {
+                break;
+            }
+        }
+        FCITX_ASSERT(woIdx < c.candidates().size());
+        c.select(woIdx);
+        FCITX_ASSERT(c.selectedLength() == 2);
+        FCITX_ASSERT(!c.candidateSet().contains("方案"));
+
+        // setCursor(3) cancels Pin(2..5, fan) while keeping Select(0..2, "我").
+        c.setCursor(3);
+        FCITX_ASSERT(c.selectedLength() == 2);
+        FCITX_ASSERT(c.candidateSet().contains("方案"));
+
+        // Re-pin fan on "wofan", then backspace at end invalidates Pin(2..5)
+        // while keeping Select(0..2, "我").
+        c.clear();
+        c.type("wofan");
+        FCITX_ASSERT(c.pinPinyin(2, sylWo));
+        FCITX_ASSERT(c.pinPinyin(3, sylFan));
+        woIdx = 0;
+        for (; woIdx < c.candidates().size(); ++woIdx) {
+            if (c.candidates()[woIdx].toString() == "我") {
+                break;
+            }
+        }
+        FCITX_ASSERT(woIdx < c.candidates().size());
+        c.select(woIdx);
+        c.backspace();
+        FCITX_ASSERT(c.userInput() == "wofa");
+        FCITX_ASSERT(c.selectedLength() == 2);
+
+        // setCursor(1) cancels Select(0..2, "我") and Pin(0..2, wo) as well.
+        c.setCursor(1);
+        FCITX_ASSERT(c.selectedLength() == 0);
+        FCITX_ASSERT(!c.canCancel());
+
+        // selectCustom splitting a pin: any pin intersecting selection becomes
+        // inactive, subsequent pins remain active, and cancel restores it.
+        c.clear();
+        c.type("wofangan");
+        FCITX_ASSERT(c.pinPinyin(2, sylWo));
+        FCITX_ASSERT(c.pinPinyin(3, sylFan));
+        c.selectCustom(1, "W");
+        FCITX_ASSERT(c.selectedLength() == 1);
+        FCITX_ASSERT(c.preedit(PinyinPreeditMode::Pinyin) == "Wo fan gan")
+            << c.preedit(PinyinPreeditMode::Pinyin);
+        c.cancel();
+        FCITX_ASSERT(c.selectedLength() == 0);
+        FCITX_ASSERT(c.preedit(PinyinPreeditMode::Pinyin) == "wo fan gan")
+            << c.preedit(PinyinPreeditMode::Pinyin);
+        FCITX_ASSERT(c.candidateSet().contains("我反感"));
+        FCITX_ASSERT(!c.candidateSet().contains("我方案"));
+
+        // Bare initial candidatePinyins() after pinning prefix ("woz" -> z/zh).
+        c.clear();
+        c.type("woz");
+        FCITX_ASSERT(c.pinPinyin(2, sylWo));
+        auto candPyZ = c.candidatePinyins();
+        FCITX_ASSERT(
+            std::ranges::find(candPyZ,
+                              std::make_pair<size_t, PinyinSyllable>(
+                                  1, PinyinSyllable(PinyinInitial::Z,
+                                                    PinyinFinal::Invalid))) !=
+            candPyZ.end());
+        FCITX_ASSERT(
+            std::ranges::find(candPyZ,
+                              std::make_pair<size_t, PinyinSyllable>(
+                                  1, PinyinSyllable(PinyinInitial::ZH,
+                                                    PinyinFinal::Invalid))) !=
+            candPyZ.end());
+
+        // Invalid pinyin handling (e.g. 'i' in the middle / pure invalid).
+        c.clear();
+        c.type("iiii");
+        FCITX_ASSERT(c.candidatePinyins().empty());
+
+        c.clear();
+        c.type("woihao");
+        FCITX_ASSERT(
+            c.candidatePinyins() ==
+            (std::vector<std::pair<size_t, PinyinSyllable>>{{2, sylWo}}));
+        FCITX_ASSERT(c.pinPinyin(2, sylWo));
+        FCITX_ASSERT(c.candidatePinyins().empty());
+        FCITX_ASSERT(c.preedit(PinyinPreeditMode::Pinyin) == "wo ihao")
+            << c.preedit(PinyinPreeditMode::Pinyin);
+        FCITX_ASSERT(c.preedit(PinyinPreeditMode::RawText) == "wo ihao")
+            << c.preedit(PinyinPreeditMode::RawText);
+        // Typing 'a' right after pinned "wo" repairs "ihao" -> "aihao" while
+        // keeping the pin on "wo".
+        c.setCursor(2);
+        c.type("a");
+        FCITX_ASSERT(c.userInput() == "woaihao");
+        FCITX_ASSERT(c.canCancel());
+        FCITX_ASSERT(
+            c.candidatePinyins() ==
+            (std::vector<std::pair<size_t, PinyinSyllable>>{
+                {2, PinyinSyllable(PinyinInitial::Zero, PinyinFinal::AI)}}));
+        FCITX_ASSERT(c.candidateSet().contains("我爱好"));
+
+        // Pinning "fang" before invalid 'i' ("fangihao"), even when unpinned
+        // graph splits as "fan|g|ihao".
+        c.clear();
+        c.type("fangihao");
+        FCITX_ASSERT(c.pinPinyin(4, sylFang));
+        FCITX_ASSERT(c.candidatePinyins().empty());
+        FCITX_ASSERT(c.preedit(PinyinPreeditMode::Pinyin) == "fang ihao")
+            << c.preedit(PinyinPreeditMode::Pinyin);
+        c.cancel();
+        FCITX_ASSERT(!c.canCancel());
+
+        // Separator followed by invalid 'i' ("ni'ihao").
+        c.clear();
+        c.type("ni'ihao");
+        FCITX_ASSERT(
+            c.pinPinyin(2, PinyinSyllable(PinyinInitial::N, PinyinFinal::I)));
+        FCITX_ASSERT(c.candidatePinyins().empty());
+
+        // Separator handling: pinning across separator is rejected, while
+        // pinning skips leading separator after previous pin.
+        c.clear();
+        c.type("xi'an");
+        FCITX_ASSERT(
+            !c.pinPinyin(3, PinyinSyllable(PinyinInitial::X, PinyinFinal::I)));
+        FCITX_ASSERT(
+            c.pinPinyin(2, PinyinSyllable(PinyinInitial::X, PinyinFinal::I)));
+        auto candPyAfterSep = c.candidatePinyins();
+        FCITX_ASSERT(
+            candPyAfterSep ==
+            (std::vector<std::pair<size_t, PinyinSyllable>>{
+                {2, PinyinSyllable(PinyinInitial::Zero, PinyinFinal::AN)}}));
+        FCITX_ASSERT(c.pinPinyin(
+            2, PinyinSyllable(PinyinInitial::Zero, PinyinFinal::AN)));
+        FCITX_ASSERT(c.candidateSet().contains("西安"));
+
+        // Pinning a longer raw segment to a shorter multibyte syllable ("lü")
+        // must clamp cursor by UTF-8 character count rather than byte size.
+        c.clear();
+        c.type("lvva");
+        FCITX_ASSERT(
+            c.pinPinyin(3, PinyinSyllable(PinyinInitial::L, PinyinFinal::V)));
+        c.setCursor(3);
+        auto lvPreedit = c.preeditWithCursor(PinyinPreeditMode::Pinyin);
+        FCITX_ASSERT(lvPreedit.first == "lü a" && lvPreedit.second == 3)
+            << lvPreedit.first << " " << lvPreedit.second;
+        // Cache-only invalidation (setMaxSentenceLength) must preserve pinned
+        // preedit rendering.
+        c.setMaxSentenceLength(10);
+        auto lvPreeditAfterCacheClear =
+            c.preeditWithCursor(PinyinPreeditMode::Pinyin);
+        FCITX_ASSERT(lvPreeditAfterCacheClear.first == "lü a" &&
+                     lvPreeditAfterCacheClear.second == 3)
+            << lvPreeditAfterCacheClear.first << " "
+            << lvPreeditAfterCacheClear.second;
+        c.setMaxSentenceLength(-1);
+
+        // Fuzzy cache isolation with identical SegmentGraph topology.
+        c.clear();
+        ime.setFuzzyFlags(PinyinFuzzyFlag::S_SH);
+        c.type("shi");
+        auto candPyShi = c.candidatePinyins();
+        FCITX_ASSERT(std::ranges::find(
+                         candPyShi, std::make_pair<size_t, PinyinSyllable>(
+                                        3, PinyinSyllable(PinyinInitial::SH,
+                                                          PinyinFinal::I))) !=
+                     candPyShi.end());
+        FCITX_ASSERT(std::ranges::find(
+                         candPyShi, std::make_pair<size_t, PinyinSyllable>(
+                                        3, PinyinSyllable(PinyinInitial::S,
+                                                          PinyinFinal::I))) !=
+                     candPyShi.end());
+        FCITX_ASSERT(c.candidateSet().contains("是"));
+        FCITX_ASSERT(c.candidateSet().contains("四"));
+        FCITX_ASSERT(
+            c.pinPinyin(3, PinyinSyllable(PinyinInitial::SH, PinyinFinal::I)));
+        FCITX_ASSERT(c.candidateSet().contains("是"));
+        FCITX_ASSERT(!c.candidateSet().contains("四"));
+        c.cancel();
+        FCITX_ASSERT(c.candidateSet().contains("是"));
+        FCITX_ASSERT(c.candidateSet().contains("四"));
+        FCITX_ASSERT(
+            c.pinPinyin(3, PinyinSyllable(PinyinInitial::S, PinyinFinal::I)));
+        FCITX_ASSERT(c.candidateSet().contains("四"));
+        FCITX_ASSERT(!c.candidateSet().contains("是"));
+        c.clear();
+
+        // Candidate pinyin scoring after a leading separator must preserve
+        // lattice scores (same order as without separator).
+        c.type("wosi");
+        FCITX_ASSERT(
+            c.pinPinyin(2, PinyinSyllable(PinyinInitial::W, PinyinFinal::O)));
+        auto candPyWoSi = c.candidatePinyins();
+        c.clear();
+        c.type("wo'si");
+        FCITX_ASSERT(
+            c.pinPinyin(2, PinyinSyllable(PinyinInitial::W, PinyinFinal::O)));
+        auto candPyWoSepSi = c.candidatePinyins();
+        FCITX_ASSERT(candPyWoSepSi == candPyWoSi);
+        FCITX_ASSERT(
+            !candPyWoSepSi.empty() &&
+            candPyWoSepSi.front() ==
+                std::pair<size_t, PinyinSyllable>(
+                    2, PinyinSyllable(PinyinInitial::SH, PinyinFinal::I)));
+        c.clear();
+
+        // Cursor at the end of a pinned segment whose displayed syllable is
+        // longer than the raw segment must map to the end of that syllable.
+        c.type("sihao");
+        FCITX_ASSERT(
+            c.pinPinyin(2, PinyinSyllable(PinyinInitial::SH, PinyinFinal::I)));
+        c.setCursor(2);
+        auto shiPreedit = c.preeditWithCursor(PinyinPreeditMode::Pinyin);
+        FCITX_ASSERT(shiPreedit.first == "shi hao" && shiPreedit.second == 3)
+            << shiPreedit.first << " " << shiPreedit.second;
+        c.clear();
+
+        // Shuangpin pinning and cursor mapping in preeditWithCursor.
+        ime.setShuangpinProfile(std::make_shared<ShuangpinProfile>(
+            ShuangpinBuiltinProfile::Ziranma));
+        ime.setFuzzyFlags(PinyinFuzzyFlag::L_N);
+        c.setUseShuangpin(true);
+        FCITX_ASSERT(c.useShuangpin());
+        c.type("ni");
+        FCITX_ASSERT(c.candidateSet().contains("你"));
+        FCITX_ASSERT(c.candidateSet().contains("里"));
+        FCITX_ASSERT(
+            c.pinPinyin(2, PinyinSyllable(PinyinInitial::N, PinyinFinal::I)));
+        FCITX_ASSERT(c.candidateSet().contains("你"));
+        FCITX_ASSERT(!c.candidateSet().contains("里"));
+        auto spPreedit = c.preeditWithCursor(PinyinPreeditMode::Pinyin);
+        FCITX_ASSERT(spPreedit.first == "ni" && spPreedit.second == 2)
+            << spPreedit.first << " " << spPreedit.second;
+        c.clear();
+
+        // Shuangpin cursor at the end of a 1-byte pinned segment expanding to
+        // a multi-byte syllable.
+        c.type("va");
+        FCITX_ASSERT(
+            c.pinPinyin(1, PinyinSyllable(PinyinInitial::ZH, PinyinFinal::A)));
+        c.setCursor(1);
+        auto spPinPreedit = c.preeditWithCursor(PinyinPreeditMode::Pinyin);
+        FCITX_ASSERT(spPinPreedit.first == "zha a" && spPinPreedit.second == 3)
+            << spPinPreedit.first << " " << spPinPreedit.second;
+
+        c.clear();
+        c.setUseShuangpin(false);
+        ime.setFuzzyFlags(savedFlags);
     }
 
     return 0;

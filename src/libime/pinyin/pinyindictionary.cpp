@@ -205,10 +205,12 @@ public:
         const SegmentGraph &graph, const GraphMatchCallback &callback,
         const std::unordered_set<const SegmentGraphNode *> &ignore,
         PinyinMatchState *matchState)
-        : graph_(graph), hasher_(graph), callback_(callback), ignore_(ignore),
+        : graph_(graph), hasher_(graph, matchState->d_func()->context_),
+          callback_(callback), ignore_(ignore),
           matchedPathsMap_(&matchState->d_func()->matchedPaths_),
           nodeCacheMap_(&matchState->d_func()->nodeCacheMap_),
           matchCacheMap_(&matchState->d_func()->matchCacheMap_),
+          context_(matchState->d_func()->context_),
           flags_(matchState->fuzzyFlags()),
           spProfile_(matchState->shuangpinProfile()),
           correctionProfile_(matchState->correctionProfile()),
@@ -231,6 +233,7 @@ public:
     NodeToMatchedPinyinPathsMap *matchedPathsMap_;
     PinyinTrieNodeCache *nodeCacheMap_ = nullptr;
     PinyinMatchResultCache *matchCacheMap_ = nullptr;
+    const PinyinContext *context_ = nullptr;
     PinyinFuzzyFlags flags_{PinyinFuzzyFlag::None};
     std::shared_ptr<const ShuangpinProfile> spProfile_;
     std::shared_ptr<const PinyinCorrectionProfile> correctionProfile_;
@@ -444,8 +447,10 @@ bool PinyinDictionaryPrivate::matchWordsForOnePath(
     if (context.matchCacheMap_) {
         auto &matchCache =
             context.matchCacheMap_
-                ->try_emplace(path.trie(), PinyinStringHasher(context.graph_),
-                              PinyinStringEqual(context.graph_))
+                ->try_emplace(
+                    path.trie(),
+                    PinyinStringHasher(context.graph_, context.context_),
+                    PinyinStringEqual(context.graph_, context.context_))
                 .first->second;
         auto *result = matchCache.find(path.path_);
         if (!result) {
@@ -520,12 +525,19 @@ void PinyinDictionaryPrivate::findMatchesBetween(
         return;
     }
 
-    const auto syls =
-        context.spProfile_
-            ? PinyinEncoder::shuangpinToSyllablesWithFuzzyFlags(
-                  pinyin, *context.spProfile_, context.flags_)
-            : PinyinEncoder::stringToSyllablesWithFuzzyFlags(
-                  pinyin, context.correctionProfile_.get(), context.flags_);
+    MatchedPinyinSyllablesWithFuzzyFlags syls;
+    if (const auto pinned = PinyinMatchStatePrivate::findPinnedSyllable(
+            context.context_, prevNode.index(), currentNode.index())) {
+        syls.emplace_back(pinned->initial(),
+                          std::vector<std::pair<PinyinFinal, PinyinFuzzyFlags>>{
+                              {pinned->final(), PinyinFuzzyFlag::None}});
+    } else if (context.spProfile_) {
+        syls = PinyinEncoder::shuangpinToSyllablesWithFuzzyFlags(
+            pinyin, *context.spProfile_, context.flags_);
+    } else {
+        syls = PinyinEncoder::stringToSyllablesWithFuzzyFlags(
+            pinyin, context.correctionProfile_.get(), context.flags_);
+    }
     const MatchedPinyinPaths &prevMatchedPaths = matchedPathsMap[&prevNode];
     MatchedPinyinPaths newPaths;
     for (const auto &path : prevMatchedPaths) {
@@ -537,9 +549,10 @@ void PinyinDictionaryPrivate::findMatchesBetween(
         if (context.nodeCacheMap_) {
             auto &nodeCache =
                 context.nodeCacheMap_
-                    ->try_emplace(path.trie(),
-                                  PinyinStringHasher(context.graph_),
-                                  PinyinStringEqual(context.graph_))
+                    ->try_emplace(
+                        path.trie(),
+                        PinyinStringHasher(context.graph_, context.context_),
+                        PinyinStringEqual(context.graph_, context.context_))
                     .first->second;
             auto *p = nodeCache.find(segmentPath);
             std::shared_ptr<MatchedPinyinTrieNodes> result;

@@ -11,7 +11,9 @@
 #include <iterator>
 #include <limits>
 #include <list>
+#include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -20,6 +22,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <variant>
 #include <vector>
 #include <boost/container_hash/hash.hpp>
 #include <fcitx-utils/charutils.h>
@@ -41,6 +44,7 @@
 #include "pinyinencoder.h"
 #include "pinyinime.h"
 #include "pinyinmatchstate.h"
+#include "pinyinmatchstate_p.h"
 
 namespace libime {
 
@@ -148,10 +152,19 @@ bool hasCorrection(const SentenceResult &candidate) {
 
 class PinyinContextPrivate : public fcitx::QPtrHolder<PinyinContext> {
 public:
+    struct PinyinPin {
+        size_t start;
+        size_t end;
+        PinyinSyllable syllable;
+    };
+
+    using SelectionStep = std::vector<SelectedPinyin>;
+    using ContextAction = std::variant<SelectionStep, PinyinPin>;
+
     PinyinContextPrivate(PinyinContext *q, PinyinIME *ime)
         : QPtrHolder(q), ime_(ime), matchState_(q) {}
 
-    std::vector<std::vector<SelectedPinyin>> selected_;
+    std::vector<ContextAction> actions_;
 
     bool sp_ = false;
     int maxSentenceLength_ = -1;
@@ -166,6 +179,94 @@ public:
     mutable std::unordered_set<std::string> candidatesToCursorSet_;
     std::vector<fcitx::ScopedConnection> conn_;
     std::list<PinyinWordNode> contextWords_;
+
+    size_t selectedLength() const {
+        for (auto iter = actions_.rbegin(); iter != actions_.rend(); ++iter) {
+            if (const auto *sel = std::get_if<SelectionStep>(&*iter)) {
+                if (!sel->empty()) {
+                    return sel->back().offset_;
+                }
+            }
+        }
+        return 0;
+    }
+
+    size_t pinnedEnd() const {
+        const size_t selLen = selectedLength();
+        for (auto iter = actions_.rbegin(); iter != actions_.rend(); ++iter) {
+            if (const auto *pin = std::get_if<PinyinPin>(&*iter)) {
+                if (pin->start >= selLen) {
+                    return pin->end;
+                }
+            }
+        }
+        return selLen;
+    }
+
+    size_t nextPinStart() const {
+        FCITX_Q();
+        size_t pos = pinnedEnd();
+        const auto &input = q->userInput();
+        while (pos < input.size() && input[pos] == '\'') {
+            ++pos;
+        }
+        return pos;
+    }
+
+    std::vector<PinyinPin> activePins(size_t baseOffset) const {
+        std::vector<PinyinPin> pins;
+        for (const auto &action : actions_) {
+            if (const auto *pin = std::get_if<PinyinPin>(&action)) {
+                if (pin->start >= baseOffset) {
+                    pins.push_back(*pin);
+                }
+            }
+        }
+        return pins;
+    }
+
+    std::optional<PinyinSyllable> findActivePin(size_t graphStart,
+                                                size_t graphEnd) const {
+        if (actions_.empty()) {
+            return std::nullopt;
+        }
+        const size_t baseOffset = selectedLength();
+        const size_t start = baseOffset + graphStart;
+        const size_t end = baseOffset + graphEnd;
+        for (const auto &action : actions_) {
+            if (const auto *pin = std::get_if<PinyinPin>(&action)) {
+                if (pin->start < baseOffset) {
+                    continue;
+                }
+                if (pin->start == start) {
+                    return pin->end == end ? std::optional(pin->syllable)
+                                           : std::nullopt;
+                }
+                if (pin->start > start) {
+                    break;
+                }
+            }
+        }
+        return std::nullopt;
+    }
+
+    bool cancelTill(size_t pos) {
+        auto it = std::remove_if(
+            actions_.begin(), actions_.end(),
+            [pos](const ContextAction &action) {
+                if (const auto *sel = std::get_if<SelectionStep>(&action)) {
+                    return !sel->empty() && sel->back().offset_ > pos;
+                }
+                const auto &pin = std::get<PinyinPin>(action);
+                return pin.end > pos;
+            });
+        if (it == actions_.end()) {
+            return false;
+        }
+        clearDecodeState();
+        actions_.erase(it, actions_.end());
+        return true;
+    }
 
     size_t alignCursorToNextSegment() const {
         FCITX_Q();
@@ -327,9 +428,8 @@ public:
     template <typename FillSentence>
     void selectHelper(const FillSentence &fillSentence) {
         FCITX_Q();
-        selected_.emplace_back();
-
-        auto &selection = selected_.back();
+        auto &selection = std::get<SelectionStep>(
+            actions_.emplace_back(std::in_place_type<SelectionStep>));
         fillSentence(selection);
         // add some special code for handling separator at the end
         auto remain =
@@ -382,11 +482,21 @@ public:
     std::tuple<LearnWordResult, std::string> learnWord() {
         std::string ss;
         std::string pinyin;
-        if (selected_.empty()) {
+        size_t selectionCount = 0;
+        const SelectionStep *firstSelection = nullptr;
+        for (const auto &action : actions_) {
+            if (const auto *s = std::get_if<SelectionStep>(&action)) {
+                if (!firstSelection) {
+                    firstSelection = s;
+                }
+                ++selectionCount;
+            }
+        }
+        if (selectionCount == 0) {
             return {LearnWordResult::Ignored, ""};
         }
         // don't learn existing word.
-        if (selected_.size() == 1 && selected_[0].size() == 1) {
+        if (selectionCount == 1 && firstSelection->size() == 1) {
             return {LearnWordResult::Ignored, ""};
         }
         // Validate the learning word.
@@ -394,13 +504,18 @@ public:
         bool hasCustom = false;
         size_t totalPinyinLength = 0;
         bool isAllSingleWord = true;
-        for (auto &s : selected_) {
+        for (const auto &action : actions_) {
+            const auto *s = std::get_if<SelectionStep>(&action);
+            if (!s) {
+                continue;
+            }
             isAllSingleWord =
                 isAllSingleWord &&
-                (s.empty() || (s.size() == 1 &&
-                               (s[0].type_ == SelectedPinyinType::Separator ||
-                                s[0].encodedPinyin().size() == 2)));
-            for (auto &item : s) {
+                (s->empty() ||
+                 (s->size() == 1 &&
+                  ((*s)[0].type_ == SelectedPinyinType::Separator ||
+                   (*s)[0].encodedPinyin().size() == 2)));
+            for (const auto &item : *s) {
                 if (item.type_ == SelectedPinyinType::Separator) {
                     continue;
                 }
@@ -426,8 +541,12 @@ public:
             }
         }
 
-        for (auto &s : selected_) {
-            for (auto &item : s) {
+        for (const auto &action : actions_) {
+            const auto *s = std::get_if<SelectionStep>(&action);
+            if (!s) {
+                continue;
+            }
+            for (const auto &item : *s) {
                 if (item.type_ == SelectedPinyinType::Separator) {
                     continue;
                 }
@@ -476,6 +595,15 @@ void matchPinyinCase(std::string_view ref, std::string &actualPinyin) {
             }
         }
     }
+}
+
+std::optional<PinyinSyllable>
+PinyinMatchStatePrivate::findPinnedSyllable(const PinyinContext *context,
+                                            size_t start, size_t end) {
+    if (!context) {
+        return std::nullopt;
+    }
+    return context->d_func()->findActivePin(start, end);
 }
 
 PinyinContext::PinyinContext(PinyinIME *ime)
@@ -545,7 +673,7 @@ bool PinyinContext::typeImpl(const char *s, size_t length) {
             return false;
         }
     }
-    auto changed = cancelTill(cursor());
+    auto changed = d->cancelTill(cursor());
     changed = InputBuffer::typeImpl(s, length) || changed;
     if (changed) {
         update();
@@ -558,13 +686,13 @@ void PinyinContext::erase(size_t from, size_t to) {
         return;
     }
 
+    FCITX_D();
     // check if erase everything
     if (from == 0 && to >= size()) {
-        FCITX_D();
-        d->selected_.clear();
         d->clearDecodeState(/*clearMatchCache=*/true);
+        d->actions_.clear();
     } else {
-        cancelTill(from);
+        d->cancelTill(from);
     }
     InputBuffer::erase(from, to);
 
@@ -576,7 +704,7 @@ void PinyinContext::erase(size_t from, size_t to) {
 void PinyinContext::setCursor(size_t pos) {
     FCITX_D();
     auto oldCursor = cursor();
-    auto cancelled = cancelTill(pos);
+    auto cancelled = d->cancelTill(pos);
     InputBuffer::setCursor(pos);
     if (cancelled) {
         update();
@@ -690,25 +818,222 @@ void PinyinContext::selectCustom(size_t inputLength, std::string_view segment,
 }
 
 bool PinyinContext::cancelTill(size_t pos) {
-    bool cancelled = false;
-    while (selectedLength() > pos) {
-        cancel();
-        cancelled = true;
+    FCITX_D();
+    if (d->cancelTill(pos)) {
+        update();
+        return true;
     }
-    return cancelled;
+    return false;
 }
 
 void PinyinContext::cancel() {
     FCITX_D();
-    if (!d->selected_.empty()) {
-        d->selected_.pop_back();
-
+    if (!d->actions_.empty()) {
         // There is no point to reuse any existing matching state.
         // For example, cancel from (tao zi) tao zi to  tao zi tao zi.
         // Even if they share the same prefix, the start state won't be same.
         d->clearDecodeState();
+        d->actions_.pop_back();
     }
     update();
+}
+
+bool PinyinContext::canCancel() const {
+    FCITX_D();
+    return !d->actions_.empty();
+}
+
+bool PinyinContext::pinPinyin(size_t inputLength, PinyinSyllable syllable) {
+    FCITX_D();
+    const size_t start = d->nextPinStart();
+    if (inputLength == 0 || inputLength > size() - start) {
+        return false;
+    }
+    const size_t end = start + inputLength;
+    if (syllable.initial() == PinyinInitial::Invalid ||
+        (syllable.initial() == PinyinInitial::Zero &&
+         syllable.final() == PinyinFinal::Invalid)) {
+        return false;
+    }
+    if (syllable.final() != PinyinFinal::Invalid &&
+        !PinyinEncoder::isValidInitialFinal(syllable.initial(),
+                                            syllable.final())) {
+        return false;
+    }
+    const auto segment =
+        std::string_view(userInput()).substr(start, inputLength);
+    if (segment.find('\'') != std::string_view::npos) {
+        return false;
+    }
+    d->clearDecodeState();
+    d->actions_.emplace_back(
+        PinyinContextPrivate::PinyinPin{start, end, syllable});
+    update();
+    return true;
+}
+
+std::vector<std::pair<size_t, PinyinSyllable>>
+PinyinContext::candidatePinyins() const {
+    FCITX_D();
+    if (empty() || selected()) {
+        return {};
+    }
+    const size_t selLen = selectedLength();
+    const size_t start = d->nextPinStart();
+    if (start >= size()) {
+        return {};
+    }
+    const auto *startNode = d->segs_.getNode(start - selLen);
+    if (!startNode) {
+        return {};
+    }
+
+    const auto flags = d->ime_->fuzzyFlags();
+    const auto spProfile = d->matchState_.shuangpinProfile();
+    const auto distancePenalty =
+        d->ime_->model()->unknownPenalty() / PINYIN_DISTANCE_PENALTY_FACTOR;
+
+    struct CandidatePinyinInfo {
+        bool hasScore = false;
+        float score = -std::numeric_limits<float>::max();
+        bool isFuzzy = false;
+        bool isBareInitial = false;
+        size_t inputLength = 0;
+        PinyinSyllable syllable{PinyinInitial::Invalid, PinyinFinal::Invalid};
+    };
+
+    const SegmentGraphNode *sepFrom = nullptr;
+    if (startNode->prevSize() == 1) {
+        const auto *prev = startNode->firstPrev();
+        if (d->segs_.segment(*prev, *startNode).starts_with("'")) {
+            sepFrom = prev;
+        }
+    }
+
+    std::map<std::pair<size_t, PinyinSyllable>, CandidatePinyinInfo> dedup;
+    for (const auto &nextNode : startNode->nexts()) {
+        const auto segment = d->segs_.segment(*startNode, nextNode);
+        if (segment.empty() || segment.starts_with("'")) {
+            continue;
+        }
+        const size_t inputLength = nextNode.index() - startNode->index();
+        const float adjust =
+            static_cast<float>(d->segs_.distanceToEnd(nextNode)) *
+            distancePenalty;
+
+        std::map<PinyinSyllable, float> bestExactScore;
+        std::map<PinyinInitial, float> bestInitialScore;
+        for (const auto &latticeNode : d->lattice_.nodes(&nextNode)) {
+            const bool matchesStart =
+                latticeNode.from() == startNode ||
+                (sepFrom && latticeNode.from() == sepFrom &&
+                 latticeNode.path().size() == 3 &&
+                 latticeNode.path()[1] == startNode);
+            if (!matchesStart) {
+                continue;
+            }
+            const auto &encoded =
+                static_cast<const PinyinLatticeNode &>(latticeNode)
+                    .encodedPinyin();
+            if (encoded.size() != 2) {
+                continue;
+            }
+            const auto nodeInit = static_cast<PinyinInitial>(encoded[0]);
+            const auto nodeFin = static_cast<PinyinFinal>(encoded[1]);
+            const float score = latticeNode.score() + adjust;
+            const PinyinSyllable nodeSyl(nodeInit, nodeFin);
+            if (auto [iter, inserted] = bestExactScore.emplace(nodeSyl, score);
+                !inserted && score > iter->second) {
+                iter->second = score;
+            }
+            if (auto [iter, inserted] =
+                    bestInitialScore.emplace(nodeInit, score);
+                !inserted && score > iter->second) {
+                iter->second = score;
+            }
+        }
+
+        const auto syls =
+            spProfile ? PinyinEncoder::shuangpinToSyllablesWithFuzzyFlags(
+                            segment, *spProfile, flags)
+                      : PinyinEncoder::stringToSyllablesWithFuzzyFlags(
+                            segment, d->ime_->correctionProfile().get(), flags);
+        for (const auto &[initial, finals] : syls) {
+            if (initial == PinyinInitial::Invalid) {
+                continue;
+            }
+            for (const auto &[final, fuzzy] : finals) {
+                if (initial == PinyinInitial::Zero &&
+                    final == PinyinFinal::Invalid) {
+                    continue;
+                }
+                const PinyinSyllable syl(initial, final);
+                CandidatePinyinInfo info;
+                info.isFuzzy = (fuzzy != PinyinFuzzyFlag::None);
+                info.isBareInitial = (final == PinyinFinal::Invalid);
+                info.inputLength = inputLength;
+                info.syllable = syl;
+                if (info.isBareInitial) {
+                    if (auto iter = bestInitialScore.find(initial);
+                        iter != bestInitialScore.end()) {
+                        info.hasScore = true;
+                        info.score = iter->second;
+                    }
+                } else {
+                    if (auto iter = bestExactScore.find(syl);
+                        iter != bestExactScore.end()) {
+                        info.hasScore = true;
+                        info.score = iter->second;
+                    }
+                }
+
+                const auto key = std::make_pair(inputLength, syl);
+                if (auto [iter, inserted] = dedup.emplace(key, info);
+                    !inserted) {
+                    if (std::make_tuple(info.hasScore, info.score,
+                                        !info.isFuzzy) >
+                        std::make_tuple(iter->second.hasScore,
+                                        iter->second.score,
+                                        !iter->second.isFuzzy)) {
+                        iter->second = info;
+                    }
+                }
+            }
+        }
+    }
+
+    std::vector<CandidatePinyinInfo> sorted;
+    sorted.reserve(dedup.size());
+    for (const auto &[key, info] : dedup) {
+        sorted.push_back(info);
+    }
+    std::sort(
+        sorted.begin(), sorted.end(),
+        [](const CandidatePinyinInfo &lhs, const CandidatePinyinInfo &rhs) {
+            if (lhs.hasScore != rhs.hasScore) {
+                return lhs.hasScore > rhs.hasScore;
+            }
+            if (lhs.hasScore && lhs.score != rhs.score) {
+                return lhs.score > rhs.score;
+            }
+            if (lhs.isFuzzy != rhs.isFuzzy) {
+                return !lhs.isFuzzy;
+            }
+            if (lhs.isBareInitial != rhs.isBareInitial) {
+                return !lhs.isBareInitial;
+            }
+            if (lhs.inputLength != rhs.inputLength) {
+                return lhs.inputLength > rhs.inputLength;
+            }
+            return lhs.syllable < rhs.syllable;
+        });
+
+    std::vector<std::pair<size_t, PinyinSyllable>> result;
+    result.reserve(sorted.size());
+    for (const auto &info : sorted) {
+        result.emplace_back(info.inputLength, info.syllable);
+    }
+    return result;
 }
 
 State PinyinContext::state() const {
@@ -723,8 +1048,13 @@ State PinyinContext::state() const {
         model->score(state, word, temp);
         state = std::move(temp);
     }
-    for (const auto &s : d->selected_) {
-        for (const auto &item : s) {
+    for (const auto &action : d->actions_) {
+        const auto *s =
+            std::get_if<PinyinContextPrivate::SelectionStep>(&action);
+        if (!s) {
+            continue;
+        }
+        for (const auto &item : *s) {
             if (item.word_.word().empty()) {
                 continue;
             }
@@ -746,19 +1076,54 @@ void PinyinContext::update() {
     if (selected()) {
         d->clearCandidates();
     } else {
-        size_t start = 0;
+        const size_t start = selectedLength();
         State state = this->state();
-        if (!d->selected_.empty()) {
-            start = d->selected_.back().back().offset_;
-        }
-        SegmentGraph newGraph;
-        if (auto spProfile = d->matchState_.shuangpinProfile()) {
-            newGraph = PinyinEncoder::parseUserShuangpin(
-                userInput().substr(start), *spProfile, d->ime_->fuzzyFlags());
-        } else {
-            newGraph = PinyinEncoder::parseUserPinyin(
-                userInput().substr(start), d->ime_->correctionProfile().get(),
+
+        auto activePins = d->activePins(start);
+
+        auto parseGap = [d](std::string gap) -> SegmentGraph {
+            if (auto spProfile = d->matchState_.shuangpinProfile()) {
+                return PinyinEncoder::parseUserShuangpin(
+                    std::move(gap), *spProfile, d->ime_->fuzzyFlags());
+            }
+            return PinyinEncoder::parseUserPinyin(
+                std::move(gap), d->ime_->correctionProfile().get(),
                 d->ime_->fuzzyFlags());
+        };
+
+        SegmentGraph newGraph;
+        if (activePins.empty()) {
+            newGraph = parseGap(userInput().substr(start));
+        } else {
+            std::string remaining = userInput().substr(start);
+            newGraph = SegmentGraph(remaining);
+            auto copySubGraph = [&newGraph](size_t baseOffset,
+                                            const SegmentGraph &sub) {
+                for (size_t i = 0; i < sub.size(); ++i) {
+                    const auto *node = sub.getNode(i);
+                    if (!node) {
+                        continue;
+                    }
+                    for (const auto &next : node->nexts()) {
+                        newGraph.addNext(baseOffset + i,
+                                         baseOffset + next.index());
+                    }
+                }
+            };
+            size_t pos = 0;
+            for (const auto &pin : activePins) {
+                const size_t pinStart = pin.start - start;
+                const size_t pinEnd = pin.end - start;
+                if (pos < pinStart) {
+                    copySubGraph(
+                        pos, parseGap(remaining.substr(pos, pinStart - pos)));
+                }
+                newGraph.addNext(pinStart, pinEnd);
+                pos = pinEnd;
+            }
+            if (pos < remaining.size()) {
+                copySubGraph(pos, parseGap(remaining.substr(pos)));
+            }
         }
         d->segs_.merge(
             newGraph,
@@ -902,31 +1267,30 @@ void PinyinContext::update() {
         d->candidatesToCursorNeedUpdate_ = true;
     }
 
-    if (cursor() < selectedLength()) {
-        setCursor(selectedLength());
+    const size_t minCursor = d->pinnedEnd();
+    if (cursor() < minCursor) {
+        setCursor(minCursor);
     }
 }
 
 bool PinyinContext::selected() const {
-    FCITX_D();
     if (userInput().empty()) {
         return false;
     }
 
-    if (!d->selected_.empty()) {
-        if (d->selected_.back().back().offset_ == size()) {
-            return true;
-        }
-    }
-
-    return false;
+    return selectedLength() == size();
 }
 
 std::string PinyinContext::selectedSentence() const {
     FCITX_D();
     std::string ss;
-    for (const auto &s : d->selected_) {
-        for (const auto &item : s) {
+    for (const auto &action : d->actions_) {
+        const auto *s =
+            std::get_if<PinyinContextPrivate::SelectionStep>(&action);
+        if (!s) {
+            continue;
+        }
+        for (const auto &item : *s) {
             ss += item.word_.word();
         }
     }
@@ -935,10 +1299,7 @@ std::string PinyinContext::selectedSentence() const {
 
 size_t PinyinContext::selectedLength() const {
     FCITX_D();
-    if (!d->selected_.empty()) {
-        return d->selected_.back().back().offset_;
-    }
-    return 0;
+    return d->selectedLength();
 }
 
 std::string PinyinContext::preedit() const {
@@ -982,82 +1343,99 @@ PinyinContext::preeditWithCursor(PinyinPreeditMode mode) const {
                 size_t cursorInPinyin = c - from - len;
                 const size_t startPivot = resultSize;
                 auto pinyin = d->segs_.segment(from, to);
-                MatchedPinyinSyllables syls;
-                if (mode == PinyinPreeditMode::Pinyin) {
-                    // The reason that we don't use fuzzy flag from option is
-                    // that we'd like to keep the preedit as is. Otherwise,
-                    // "qign" would be displayed as "qing", which would be
-                    // confusing to user about what is actually being typed.
-                    syls = useShuangpin()
-                               ? PinyinEncoder::shuangpinToSyllables(
-                                     pinyin, *ime()->shuangpinProfile(),
-                                     PinyinFuzzyFlag::None)
-                               : PinyinEncoder::stringToSyllables(
-                                     pinyin, PinyinFuzzyFlag::None);
-                }
                 std::string actualPinyin;
-                if (!syls.empty() && !syls.front().second.empty()) {
-                    std::string_view candidatePinyin =
-                        node->as<PinyinLatticeNode>().encodedPinyin();
-                    auto nthPinyin = std::distance(node->path().begin(), iter);
-                    PinyinInitial bestInitial = syls[0].first;
-                    PinyinFinal bestFinal = syls[0].second[0].first;
+                PinyinInitial displayInitial = PinyinInitial::Invalid;
+                if (mode == PinyinPreeditMode::Pinyin) {
+                    if (const auto pinned = d->findActivePin(from, to)) {
+                        displayInitial = pinned->initial();
+                        actualPinyin =
+                            PinyinEncoder::initialFinalToPinyinString(
+                                pinned->initial(), pinned->final());
+                        if (!useShuangpin()) {
+                            matchPinyinCase(pinyin, actualPinyin);
+                        }
+                    } else {
+                        // The reason that we don't use fuzzy flag from option
+                        // is that we'd like to keep the preedit as is.
+                        // Otherwise, "qign" would be displayed as "qing", which
+                        // would be confusing to user about what is actually
+                        // being typed.
+                        MatchedPinyinSyllables syls =
+                            useShuangpin()
+                                ? PinyinEncoder::shuangpinToSyllables(
+                                      pinyin, *ime()->shuangpinProfile(),
+                                      PinyinFuzzyFlag::None)
+                                : PinyinEncoder::stringToSyllables(
+                                      pinyin, PinyinFuzzyFlag::None);
+                        if (!syls.empty() && !syls.front().second.empty()) {
+                            std::string_view candidatePinyin =
+                                node->as<PinyinLatticeNode>().encodedPinyin();
+                            auto nthPinyin =
+                                std::distance(node->path().begin(), iter);
+                            PinyinInitial bestInitial = syls[0].first;
+                            PinyinFinal bestFinal = syls[0].second[0].first;
 
-                    // Try to match the candidate syllables from all possible
-                    // none-fuzzy possible syls.
-                    if (static_cast<size_t>((nthPinyin * 2) + 2) <=
-                        candidatePinyin.size()) {
-                        auto candidateInitial = static_cast<PinyinInitial>(
-                            candidatePinyin[nthPinyin * 2]);
-                        auto candidateFinal = static_cast<PinyinFinal>(
-                            candidatePinyin[(nthPinyin * 2) + 1]);
+                            // Try to match the candidate syllables from all
+                            // possible none-fuzzy possible syls.
+                            if (static_cast<size_t>((nthPinyin * 2) + 2) <=
+                                candidatePinyin.size()) {
+                                auto candidateInitial =
+                                    static_cast<PinyinInitial>(
+                                        candidatePinyin[nthPinyin * 2]);
+                                auto candidateFinal = static_cast<PinyinFinal>(
+                                    candidatePinyin[(nthPinyin * 2) + 1]);
 
-                        bool found = false;
-                        for (const auto &initial : syls) {
-                            for (const auto &[final, fuzzy] : initial.second) {
-                                if (fuzzy) {
-                                    continue;
-                                }
-                                if (candidateInitial == initial.first &&
-                                    (final == PinyinFinal::Invalid ||
-                                     candidateFinal == final)) {
-                                    bestInitial = initial.first;
-                                    if (final != PinyinFinal::Invalid) {
-                                        bestFinal = final;
+                                bool found = false;
+                                for (const auto &initial : syls) {
+                                    for (const auto &[final, fuzzy] :
+                                         initial.second) {
+                                        if (fuzzy) {
+                                            continue;
+                                        }
+                                        if (candidateInitial == initial.first &&
+                                            (final == PinyinFinal::Invalid ||
+                                             candidateFinal == final)) {
+                                            bestInitial = initial.first;
+                                            bestFinal = final;
+                                            found = true;
+                                            break;
+                                        }
                                     }
-                                    found = true;
-                                    break;
+                                    if (found) {
+                                        break;
+                                    }
                                 }
                             }
-                            if (found) {
-                                break;
+
+                            displayInitial = bestInitial;
+                            actualPinyin =
+                                PinyinEncoder::initialFinalToPinyinString(
+                                    bestInitial, bestFinal);
+                            if (!useShuangpin()) {
+                                matchPinyinCase(pinyin, actualPinyin);
                             }
                         }
-                    }
-
-                    actualPinyin = PinyinEncoder::initialFinalToPinyinString(
-                        bestInitial, bestFinal);
-                    if (!useShuangpin()) {
-                        matchPinyinCase(pinyin, actualPinyin);
                     }
                 }
                 if (!actualPinyin.empty()) {
                     if (c > from + len && c <= to + len) {
-                        if (useShuangpin()) {
+                        if (c == to + len) {
+                            cursorInPinyin = actualPinyin.size();
+                        } else if (useShuangpin()) {
                             switch (cursorInPinyin) {
                             case 0:
                                 break;
                             case 1:
                                 if (pinyin.size() == 2 &&
-                                    syls[0].first == PinyinInitial::Zero) {
+                                    displayInitial == PinyinInitial::Zero) {
                                     actualPinyin = fcitx::stringutils::concat(
                                         "_", actualPinyin);
                                 }
                                 // Zero case, we just append one.
-                                if (syls[0].first != PinyinInitial::Zero) {
+                                if (displayInitial != PinyinInitial::Zero) {
                                     cursorInPinyin =
                                         PinyinEncoder::initialToString(
-                                            syls[0].first)
+                                            displayInitial)
                                             .size();
                                 }
                                 break;
@@ -1067,7 +1445,8 @@ PinyinContext::preeditWithCursor(PinyinPreeditMode mode) const {
                             }
                         } else {
                             cursorInPinyin =
-                                std::min(actualPinyin.size(), cursorInPinyin);
+                                std::min(fcitx::utf8::length(actualPinyin),
+                                         cursorInPinyin);
                             cursorInPinyin = fcitx::utf8::ncharByteLength(
                                 actualPinyin.begin(), cursorInPinyin);
                         }
@@ -1093,8 +1472,13 @@ PinyinContext::preeditWithCursor(PinyinPreeditMode mode) const {
 std::vector<std::string> PinyinContext::selectedWords() const {
     FCITX_D();
     std::vector<std::string> newSentence;
-    for (const auto &s : d->selected_) {
-        for (const auto &item : s) {
+    for (const auto &action : d->actions_) {
+        const auto *s =
+            std::get_if<PinyinContextPrivate::SelectionStep>(&action);
+        if (!s) {
+            continue;
+        }
+        for (const auto &item : *s) {
             if (item.type_ != SelectedPinyinType::Separator) {
                 newSentence.push_back(item.word_.word());
             }
@@ -1107,8 +1491,13 @@ std::vector<HistoryBigram::WordWithCode>
 PinyinContext::selectedWordsWithPinyin() const {
     FCITX_D();
     std::vector<HistoryBigram::WordWithCode> newSentence;
-    for (const auto &s : d->selected_) {
-        for (const auto &item : s) {
+    for (const auto &action : d->actions_) {
+        const auto *s =
+            std::get_if<PinyinContextPrivate::SelectionStep>(&action);
+        if (!s) {
+            continue;
+        }
+        for (const auto &item : *s) {
             if (item.type_ != SelectedPinyinType::Separator) {
                 newSentence.emplace_back(item.word_.word(),
                                          item.encodedPinyin());
@@ -1121,8 +1510,13 @@ PinyinContext::selectedWordsWithPinyin() const {
 std::string PinyinContext::selectedFullPinyin() const {
     FCITX_D();
     std::string pinyin;
-    for (const auto &s : d->selected_) {
-        for (const auto &item : s) {
+    for (const auto &action : d->actions_) {
+        const auto *s =
+            std::get_if<PinyinContextPrivate::SelectionStep>(&action);
+        if (!s) {
+            continue;
+        }
+        for (const auto &item : *s) {
             if (!item.encodedPinyin().empty()) {
                 if (!pinyin.empty()) {
                     pinyin.push_back('\'');

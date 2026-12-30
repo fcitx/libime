@@ -45,6 +45,8 @@
 #include "pinyinime.h"
 #include "pinyinmatchstate.h"
 #include "pinyinmatchstate_p.h"
+#include "pinyinpreedit.h"
+#include "pinyinpreedit_p.h"
 
 namespace libime {
 
@@ -574,6 +576,8 @@ public:
         return {hasCustom ? LearnWordResult::Custom : LearnWordResult::Normal,
                 std::string(encodedPinyin.data(), encodedPinyin.size())};
     }
+
+    PinyinPreeditPrivate buildPreedit(PinyinPreeditMode mode) const;
 };
 
 void matchPinyinCase(std::string_view ref, std::string &actualPinyin) {
@@ -1319,21 +1323,24 @@ std::string PinyinContext::preedit(PinyinPreeditMode mode) const {
     return preeditWithCursor(mode).first;
 }
 
-std::pair<std::string, size_t>
-PinyinContext::preeditWithCursor(PinyinPreeditMode mode) const {
-    FCITX_D();
-    std::string ss = selectedSentence();
-    const auto len = selectedLength();
-    auto c = cursor();
+PinyinPreeditPrivate
+PinyinContextPrivate::buildPreedit(PinyinPreeditMode mode) const {
+    FCITX_Q();
+    std::string ss = q->selectedSentence();
+    const auto len = q->selectedLength();
+    auto c = q->cursor();
     size_t actualCursor = ss.size();
     // should not happen
     c = std::max(c, len);
 
     auto resultSize = ss.size();
+    bool hasPinned = false;
+    size_t pinnedRangeStart = 0;
+    size_t pinnedRangeEnd = 0;
 
-    if (!d->candidates_.empty()) {
+    if (!candidates_.empty()) {
         bool first = true;
-        for (const auto &node : d->candidates_[0].sentence()) {
+        for (const auto &node : candidates_[0].sentence()) {
             for (auto iter = node->path().begin(),
                       end = std::prev(node->path().end());
                  iter < end; iter++) {
@@ -1347,16 +1354,17 @@ PinyinContext::preeditWithCursor(PinyinPreeditMode mode) const {
                 auto to = (*std::next(iter))->index();
                 size_t cursorInPinyin = c - from - len;
                 const size_t startPivot = resultSize;
-                auto pinyin = d->segs_.segment(from, to);
+                auto pinyin = segs_.segment(from, to);
+                const auto pinned = findActivePin(from, to);
                 std::string actualPinyin;
                 PinyinInitial displayInitial = PinyinInitial::Invalid;
                 if (mode == PinyinPreeditMode::Pinyin) {
-                    if (const auto pinned = d->findActivePin(from, to)) {
+                    if (pinned) {
                         displayInitial = pinned->initial();
                         actualPinyin =
                             PinyinEncoder::initialFinalToPinyinString(
                                 pinned->initial(), pinned->final());
-                        if (!useShuangpin()) {
+                        if (!q->useShuangpin()) {
                             matchPinyinCase(pinyin, actualPinyin);
                         }
                     } else {
@@ -1366,9 +1374,9 @@ PinyinContext::preeditWithCursor(PinyinPreeditMode mode) const {
                         // would be confusing to user about what is actually
                         // being typed.
                         MatchedPinyinSyllables syls =
-                            useShuangpin()
+                            q->useShuangpin()
                                 ? PinyinEncoder::shuangpinToSyllables(
-                                      pinyin, *ime()->shuangpinProfile(),
+                                      pinyin, *ime_->shuangpinProfile(),
                                       PinyinFuzzyFlag::None)
                                 : PinyinEncoder::stringToSyllables(
                                       pinyin, PinyinFuzzyFlag::None);
@@ -1416,7 +1424,7 @@ PinyinContext::preeditWithCursor(PinyinPreeditMode mode) const {
                             actualPinyin =
                                 PinyinEncoder::initialFinalToPinyinString(
                                     bestInitial, bestFinal);
-                            if (!useShuangpin()) {
+                            if (!q->useShuangpin()) {
                                 matchPinyinCase(pinyin, actualPinyin);
                             }
                         }
@@ -1426,7 +1434,7 @@ PinyinContext::preeditWithCursor(PinyinPreeditMode mode) const {
                     if (c > from + len && c <= to + len) {
                         if (c == to + len) {
                             cursorInPinyin = actualPinyin.size();
-                        } else if (useShuangpin()) {
+                        } else if (q->useShuangpin()) {
                             switch (cursorInPinyin) {
                             case 0:
                                 break;
@@ -1462,16 +1470,44 @@ PinyinContext::preeditWithCursor(PinyinPreeditMode mode) const {
                     ss.append(pinyin.data(), pinyin.size());
                     resultSize += pinyin.size();
                 }
+                if (pinned) {
+                    if (!hasPinned) {
+                        pinnedRangeStart = startPivot;
+                        hasPinned = true;
+                    }
+                    pinnedRangeEnd = resultSize;
+                }
                 if (c > from + len && c <= to + len) {
                     actualCursor = startPivot + cursorInPinyin;
                 }
             }
         }
     }
-    if (c == size()) {
+    if (c == q->size()) {
         actualCursor = resultSize;
     }
-    return {ss, actualCursor};
+    return {
+        .text_ = std::move(ss),
+        .cursor_ = actualCursor,
+        .pinnedRange_ = hasPinned
+                            ? std::make_pair(pinnedRangeStart, pinnedRangeEnd)
+                            : std::pair<size_t, size_t>{0, 0},
+    };
+}
+
+std::pair<std::string, size_t>
+PinyinContext::preeditWithCursor(PinyinPreeditMode mode) const {
+    FCITX_D();
+    auto info = d->buildPreedit(mode);
+    return {std::move(info.text_), info.cursor_};
+}
+
+PinyinPreedit
+PinyinContext::preeditInfo(std::optional<PinyinPreeditMode> mode) const {
+    FCITX_D();
+    PinyinPreedit result;
+    *result.d_func() = d->buildPreedit(mode.value_or(ime()->preeditMode()));
+    return result;
 }
 
 std::vector<std::string> PinyinContext::selectedWords() const {

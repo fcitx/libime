@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -20,6 +21,7 @@
 #include <libime/core/lattice.h>
 #include <libime/pinyin/libimepinyin_export.h>
 #include <libime/pinyin/pinyinencoder.h>
+#include <libime/pinyin/pinyinpreedit.h>
 #include "libime/core/historybigram.h"
 
 namespace libime {
@@ -134,6 +136,16 @@ public:
 
     /// Mixed preedit (selected hanzi + pinyin).
     std::pair<std::string, size_t> preeditWithCursor() const;
+
+    /**
+     * Mixed preedit (selected hanzi + pinyin) with cursor and pinned range.
+     *
+     * @param mode preedit mode override; defaults to ime()->preeditMode() when
+     * std::nullopt.
+     * @since 1.1.19
+     */
+    PinyinPreedit
+    preeditInfo(std::optional<PinyinPreeditMode> mode = std::nullopt) const;
 
     /// Selected hanzi.
     std::string selectedSentence() const;

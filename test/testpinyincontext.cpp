@@ -26,6 +26,7 @@
 #include "libime/pinyin/pinyindictionary.h"
 #include "libime/pinyin/pinyinencoder.h"
 #include "libime/pinyin/pinyinime.h"
+#include "libime/pinyin/pinyinpreedit.h"
 #include "libime/pinyin/shuangpinprofile.h"
 #include "testdir.h"
 
@@ -904,6 +905,273 @@ int main() {
         auto spPinPreedit = c.preeditWithCursor(PinyinPreeditMode::Pinyin);
         FCITX_ASSERT(spPinPreedit.first == "zha a" && spPinPreedit.second == 3)
             << spPinPreedit.first << " " << spPinPreedit.second;
+        auto spPinInfo = c.preeditInfo(PinyinPreeditMode::Pinyin);
+        FCITX_ASSERT(spPinInfo.text() == "zha a" && spPinInfo.cursor() == 3 &&
+                     spPinInfo.pinnedRange() ==
+                         (std::pair<size_t, size_t>{0, 3}));
+        auto spPinRawInfo = c.preeditInfo(PinyinPreeditMode::RawText);
+        FCITX_ASSERT(
+            spPinRawInfo.text() == "v a" && spPinRawInfo.cursor() == 1 &&
+            spPinRawInfo.pinnedRange() == (std::pair<size_t, size_t>{0, 1}));
+
+        // PinyinPreedit value semantics and preeditInfo() coverage.
+        {
+            PinyinPreedit defaultPreedit;
+            FCITX_ASSERT(defaultPreedit.text().empty());
+            FCITX_ASSERT(defaultPreedit.cursor() == 0);
+            FCITX_ASSERT(defaultPreedit.pinnedRange() ==
+                         (std::pair<size_t, size_t>{0, 0}));
+
+            PinyinPreedit copied(spPinInfo);
+            FCITX_ASSERT(copied.text() == "zha a" && copied.cursor() == 3 &&
+                         copied.pinnedRange() ==
+                             (std::pair<size_t, size_t>{0, 3}));
+
+            PinyinPreedit assigned;
+            assigned = copied;
+            FCITX_ASSERT(assigned.text() == "zha a" && assigned.cursor() == 3 &&
+                         assigned.pinnedRange() ==
+                             (std::pair<size_t, size_t>{0, 3}));
+
+            PinyinPreedit moved(std::move(copied));
+            FCITX_ASSERT(moved.text() == "zha a" && moved.cursor() == 3 &&
+                         moved.pinnedRange() ==
+                             (std::pair<size_t, size_t>{0, 3}));
+
+            // Copy-assigning back into a moved-from PinyinPreedit.
+            copied = moved;
+            FCITX_ASSERT(copied.text() == "zha a" && copied.cursor() == 3 &&
+                         copied.pinnedRange() ==
+                             (std::pair<size_t, size_t>{0, 3}));
+
+            PinyinPreedit moveAssigned;
+            moveAssigned = std::move(moved);
+            FCITX_ASSERT(moveAssigned.text() == "zha a" &&
+                         moveAssigned.cursor() == 3 &&
+                         moveAssigned.pinnedRange() ==
+                             (std::pair<size_t, size_t>{0, 3}));
+        }
+
+        c.clear();
+        c.setUseShuangpin(false);
+        ime.setFuzzyFlags(PinyinFuzzyFlag::None);
+
+        // Empty context.
+        {
+            auto info = c.preeditInfo();
+            FCITX_ASSERT(info.text().empty());
+            FCITX_ASSERT(info.cursor() == 0);
+            FCITX_ASSERT(info.pinnedRange() ==
+                         (std::pair<size_t, size_t>{0, 0}));
+        }
+
+        // Unpinned, single pin, multi-pin, selection + pin, and LIFO cancel.
+        c.type("wofangan");
+        {
+            auto info = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            auto withCursor = c.preeditWithCursor(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(info.text() == withCursor.first);
+            FCITX_ASSERT(info.cursor() == withCursor.second);
+            FCITX_ASSERT(info.pinnedRange() ==
+                         (std::pair<size_t, size_t>{0, 0}));
+        }
+
+        FCITX_ASSERT(c.pinPinyin(2, sylWo));
+        {
+            auto info = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(info.pinnedRange() ==
+                         (std::pair<size_t, size_t>{0, 2}));
+            FCITX_ASSERT(info.text().substr(0, 2) == "wo");
+        }
+
+        FCITX_ASSERT(c.pinPinyin(3, sylFan));
+        {
+            auto info = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(info.text() == "wo fan gan");
+            FCITX_ASSERT(info.cursor() == 10);
+            FCITX_ASSERT(info.pinnedRange() ==
+                         (std::pair<size_t, size_t>{0, 6}));
+        }
+
+        woIdx = 0;
+        for (; woIdx < c.candidates().size(); ++woIdx) {
+            if (c.candidates()[woIdx].toString() == "我") {
+                break;
+            }
+        }
+        FCITX_ASSERT(woIdx < c.candidates().size());
+        c.select(woIdx);
+        {
+            auto info = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            const size_t woBytes = std::string("我").size();
+            FCITX_ASSERT(info.text() == "我fan gan");
+            FCITX_ASSERT(info.cursor() == info.text().size());
+            FCITX_ASSERT(info.pinnedRange() ==
+                         (std::pair<size_t, size_t>{woBytes, woBytes + 3}));
+        }
+
+        FCITX_ASSERT(c.pinPinyin(3, sylGan));
+        {
+            auto info = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            const size_t woBytes = std::string("我").size();
+            FCITX_ASSERT(info.text() == "我fan gan");
+            FCITX_ASSERT(info.pinnedRange() ==
+                         (std::pair<size_t, size_t>{woBytes, woBytes + 7}));
+        }
+
+        // LIFO cancel updates pinnedRange() step by step.
+        c.cancel();
+        {
+            auto info = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            const size_t woBytes = std::string("我").size();
+            FCITX_ASSERT(info.text() == "我fan gan");
+            FCITX_ASSERT(info.pinnedRange() ==
+                         (std::pair<size_t, size_t>{woBytes, woBytes + 3}));
+        }
+        c.cancel();
+        {
+            auto info = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(info.text() == "wo fan gan");
+            FCITX_ASSERT(info.pinnedRange() ==
+                         (std::pair<size_t, size_t>{0, 6}));
+        }
+        c.cancel();
+        {
+            auto info = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(info.pinnedRange() ==
+                         (std::pair<size_t, size_t>{0, 2}));
+        }
+        c.cancel();
+        {
+            auto info = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(info.pinnedRange() ==
+                         (std::pair<size_t, size_t>{0, 0}));
+        }
+
+        // Fully selected clears active pinned range.
+        FCITX_ASSERT(c.pinPinyin(2, sylWo));
+        FCITX_ASSERT(c.pinPinyin(3, sylFan));
+        c.select(0);
+        FCITX_ASSERT(c.selected());
+        {
+            auto info = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(info.text() == c.selectedSentence());
+            FCITX_ASSERT(info.cursor() == info.text().size());
+            FCITX_ASSERT(info.pinnedRange() ==
+                         (std::pair<size_t, size_t>{0, 0}));
+        }
+
+        // selectCustom splitting a pin leaves a gap before the remaining pin.
+        c.clear();
+        c.type("wofangan");
+        FCITX_ASSERT(c.pinPinyin(2, sylWo));
+        c.selectCustom(1, "W");
+        FCITX_ASSERT(c.preeditInfo(PinyinPreeditMode::Pinyin).pinnedRange() ==
+                     (std::pair<size_t, size_t>{0, 0}));
+        c.cancel();
+        FCITX_ASSERT(c.pinPinyin(3, sylFan));
+        c.selectCustom(1, "W");
+        {
+            auto info = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(info.text() == "Wo fan gan");
+            FCITX_ASSERT(info.pinnedRange() ==
+                         (std::pair<size_t, size_t>{3, 6}));
+        }
+
+        // Separators between pins and before pins.
+        c.clear();
+        c.type("xi'an");
+        FCITX_ASSERT(
+            c.pinPinyin(2, PinyinSyllable(PinyinInitial::X, PinyinFinal::I)));
+        {
+            auto info = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(info.text() == "xi ' an");
+            FCITX_ASSERT(info.pinnedRange() ==
+                         (std::pair<size_t, size_t>{0, 2}));
+        }
+        FCITX_ASSERT(c.pinPinyin(
+            2, PinyinSyllable(PinyinInitial::Zero, PinyinFinal::AN)));
+        {
+            auto info = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(info.text() == "xi ' an");
+            FCITX_ASSERT(info.pinnedRange() ==
+                         (std::pair<size_t, size_t>{0, 7}));
+        }
+
+        c.clear();
+        c.type("wo'fangan");
+        woIdx = 0;
+        for (; woIdx < c.candidates().size(); ++woIdx) {
+            if (c.candidates()[woIdx].toString() == "我") {
+                break;
+            }
+        }
+        FCITX_ASSERT(woIdx < c.candidates().size());
+        c.select(woIdx);
+        FCITX_ASSERT(c.pinPinyin(3, sylFan));
+        {
+            auto info = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            const size_t woBytes = std::string("我").size();
+            FCITX_ASSERT(info.text() == "我' fan gan") << info.text();
+            FCITX_ASSERT(info.pinnedRange() ==
+                         (std::pair<size_t, size_t>{woBytes + 2, woBytes + 5}));
+        }
+
+        // Multibyte pinned display ("lü") and RawText vs Pinyin + default mode.
+        c.clear();
+        c.type("lvva");
+        FCITX_ASSERT(
+            c.pinPinyin(3, PinyinSyllable(PinyinInitial::L, PinyinFinal::V)));
+        c.setCursor(3);
+        {
+            auto info = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(info.text() == "lü a" && info.cursor() == 3 &&
+                         info.pinnedRange() ==
+                             (std::pair<size_t, size_t>{0, 3}));
+            auto rawInfo = c.preeditInfo(PinyinPreeditMode::RawText);
+            FCITX_ASSERT(rawInfo.text() == "lvv a" && rawInfo.cursor() == 3 &&
+                         rawInfo.pinnedRange() ==
+                             (std::pair<size_t, size_t>{0, 3}));
+        }
+
+        c.clear();
+        ime.setFuzzyFlags(PinyinFuzzyFlag::S_SH);
+        auto savedPreeditMode = ime.preeditMode();
+        c.type("sihao");
+        FCITX_ASSERT(
+            c.pinPinyin(2, PinyinSyllable(PinyinInitial::SH, PinyinFinal::I)));
+        c.setCursor(2);
+        {
+            auto pyInfo = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(pyInfo.text() == "shi hao" && pyInfo.cursor() == 3 &&
+                         pyInfo.pinnedRange() ==
+                             (std::pair<size_t, size_t>{0, 3}));
+            auto rawInfo = c.preeditInfo(PinyinPreeditMode::RawText);
+            FCITX_ASSERT(rawInfo.text() == "si hao" && rawInfo.cursor() == 2 &&
+                         rawInfo.pinnedRange() ==
+                             (std::pair<size_t, size_t>{0, 2}));
+
+            ime.setPreeditMode(PinyinPreeditMode::Pinyin);
+            c.type("sihao");
+            FCITX_ASSERT(c.pinPinyin(
+                2, PinyinSyllable(PinyinInitial::SH, PinyinFinal::I)));
+            c.setCursor(2);
+            auto defPyInfo = c.preeditInfo();
+            FCITX_ASSERT(defPyInfo.text() == pyInfo.text() &&
+                         defPyInfo.cursor() == pyInfo.cursor() &&
+                         defPyInfo.pinnedRange() == pyInfo.pinnedRange());
+
+            ime.setPreeditMode(PinyinPreeditMode::RawText);
+            c.type("sihao");
+            FCITX_ASSERT(c.pinPinyin(
+                2, PinyinSyllable(PinyinInitial::SH, PinyinFinal::I)));
+            c.setCursor(2);
+            auto defRawInfo = c.preeditInfo();
+            FCITX_ASSERT(defRawInfo.text() == rawInfo.text() &&
+                         defRawInfo.cursor() == rawInfo.cursor() &&
+                         defRawInfo.pinnedRange() == rawInfo.pinnedRange());
+        }
+        ime.setPreeditMode(savedPreeditMode);
 
         c.clear();
         c.setUseShuangpin(false);

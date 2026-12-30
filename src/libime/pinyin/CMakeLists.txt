@@ -8,6 +8,7 @@ set(LIBIME_PINYIN_HDRS
     pinyinmatchstate.h
     pinyinmatchstate_p.h
     pinyinprediction.h
+    pinyinpreedit.h
     shuangpindata.h
     shuangpinprofile.h
     pinyincorrectionprofile.h
@@ -24,6 +25,7 @@ set(LIBIME_PINYIN_SRCS
     pinyinmatchstate.cpp
     shuangpinprofile.cpp
     pinyinprediction.cpp
+    pinyinpreedit.cpp
     pinyincorrectionprofile.cpp
     )
 

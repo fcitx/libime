@@ -22,6 +22,7 @@
 #include "libime/core/userlanguagemodel.h"
 #include "libime/pinyin/constants.h"
 #include "libime/pinyin/pinyincontext.h"
+#include "libime/pinyin/pinyincorrectionprofile.h"
 #include "libime/pinyin/pinyindecoder.h"
 #include "libime/pinyin/pinyindictionary.h"
 #include "libime/pinyin/pinyinencoder.h"
@@ -556,24 +557,29 @@ int main() {
         const PinyinSyllable sylFang(PinyinInitial::F, PinyinFinal::ANG);
         const PinyinSyllable sylGan(PinyinInitial::G, PinyinFinal::AN);
 
+        const PinyinSyllable sylW(PinyinInitial::W, PinyinFinal::Invalid);
+        const PinyinSyllable sylFa(PinyinInitial::F, PinyinFinal::A);
+        const PinyinSyllable sylF(PinyinInitial::F, PinyinFinal::Invalid);
         auto candPy0 = c.candidatePinyins();
         FCITX_ASSERT(candPy0 == (std::vector<std::pair<size_t, PinyinSyllable>>{
-                                    {2, sylWo}}));
+                                    {2, sylWo}, {1, sylW}}));
 
         FCITX_ASSERT(c.pinPinyin(2, sylWo));
         FCITX_ASSERT(c.canCancel());
         FCITX_ASSERT(c.selectedLength() == 0);
 
-        // After pinning "wo", candidatePinyins() returns both "fang" and "fan"
-        // from segs_ + lattice_ (without dead-end "fa" / "f").
+        // After pinning "wo", candidatePinyins() returns scored "fang" and
+        // "fan" first, followed by pruned prefixes "fa" and "f".
         auto candPy2 = c.candidatePinyins();
-        FCITX_ASSERT(
-            std::ranges::find(candPy2, std::pair<size_t, PinyinSyllable>{
-                                           4, sylFang}) != candPy2.end());
-        FCITX_ASSERT(
-            std::ranges::find(candPy2, std::pair<size_t, PinyinSyllable>{
-                                           3, sylFan}) != candPy2.end());
-        FCITX_ASSERT(candPy2.size() == 2) << candPy2.size();
+        FCITX_ASSERT(candPy2.size() == 4) << candPy2.size();
+        FCITX_ASSERT(std::ranges::find(candPy2.begin(), candPy2.begin() + 2,
+                                       std::pair<size_t, PinyinSyllable>{
+                                           4, sylFang}) != candPy2.begin() + 2);
+        FCITX_ASSERT(std::ranges::find(candPy2.begin(), candPy2.begin() + 2,
+                                       std::pair<size_t, PinyinSyllable>{
+                                           3, sylFan}) != candPy2.begin() + 2);
+        FCITX_ASSERT(candPy2[2] == std::pair<size_t, PinyinSyllable>{2, sylFa});
+        FCITX_ASSERT(candPy2[3] == std::pair<size_t, PinyinSyllable>{1, sylF});
 
         FCITX_ASSERT(c.pinPinyin(3, sylFan));
         FCITX_ASSERT(c.candidateSet().contains("我反感"))
@@ -739,9 +745,9 @@ int main() {
 
         c.clear();
         c.type("woihao");
-        FCITX_ASSERT(
-            c.candidatePinyins() ==
-            (std::vector<std::pair<size_t, PinyinSyllable>>{{2, sylWo}}));
+        FCITX_ASSERT(c.candidatePinyins() ==
+                     (std::vector<std::pair<size_t, PinyinSyllable>>{
+                         {2, sylWo}, {1, sylW}}));
         FCITX_ASSERT(c.pinPinyin(2, sylWo));
         FCITX_ASSERT(c.candidatePinyins().empty());
         FCITX_ASSERT(c.preedit(PinyinPreeditMode::Pinyin) == "wo ihao")
@@ -757,7 +763,8 @@ int main() {
         FCITX_ASSERT(
             c.candidatePinyins() ==
             (std::vector<std::pair<size_t, PinyinSyllable>>{
-                {2, PinyinSyllable(PinyinInitial::Zero, PinyinFinal::AI)}}));
+                {2, PinyinSyllable(PinyinInitial::Zero, PinyinFinal::AI)},
+                {1, PinyinSyllable(PinyinInitial::Zero, PinyinFinal::A)}}));
         FCITX_ASSERT(c.candidateSet().contains("我爱好"));
 
         // Pinning "fang" before invalid 'i' ("fangihao"), even when unpinned
@@ -791,11 +798,102 @@ int main() {
         FCITX_ASSERT(
             candPyAfterSep ==
             (std::vector<std::pair<size_t, PinyinSyllable>>{
-                {2, PinyinSyllable(PinyinInitial::Zero, PinyinFinal::AN)}}));
+                {2, PinyinSyllable(PinyinInitial::Zero, PinyinFinal::AN)},
+                {1, PinyinSyllable(PinyinInitial::Zero, PinyinFinal::A)}}));
         FCITX_ASSERT(c.pinPinyin(
             2, PinyinSyllable(PinyinInitial::Zero, PinyinFinal::AN)));
         FCITX_ASSERT(c.pinnedEnd() == 5);
         FCITX_ASSERT(c.candidateSet().contains("西安"));
+
+        // Pruned prefixes: shorter valid prefixes appear after scored graph
+        // edges and are deduped by syllable so "sh" does not appear twice.
+        c.clear();
+        c.type("sha");
+        auto candPySha = c.candidatePinyins();
+        FCITX_ASSERT(
+            candPySha ==
+            (std::vector<std::pair<size_t, PinyinSyllable>>{
+                {3, PinyinSyllable(PinyinInitial::SH, PinyinFinal::A)},
+                {2, PinyinSyllable(PinyinInitial::SH, PinyinFinal::Invalid)},
+                {1, PinyinSyllable(PinyinInitial::S, PinyinFinal::Invalid)}}));
+
+        c.clear();
+        ime.setFuzzyFlags(PinyinFuzzyFlag::AN_ANG);
+        c.type("fangan");
+        auto candPyFangAn = c.candidatePinyins();
+        FCITX_ASSERT(std::ranges::count_if(candPyFangAn, [&](const auto &p) {
+                         return p.second == sylFang;
+                     }) == 1);
+        FCITX_ASSERT(std::ranges::count_if(candPyFangAn, [&](const auto &p) {
+                         return p.second == sylFan;
+                     }) == 1);
+        FCITX_ASSERT(std::ranges::find(candPyFangAn,
+                                       std::pair<size_t, PinyinSyllable>{
+                                           4, sylFang}) != candPyFangAn.end());
+        FCITX_ASSERT(std::ranges::find(candPyFangAn,
+                                       std::pair<size_t, PinyinSyllable>{
+                                           3, sylFan}) != candPyFangAn.end());
+
+        // Within in-graph candidates, regular fuzzy (F_H) ranks before
+        // Correction (Qwerty f->d/g).
+        c.clear();
+        auto savedCorrection = ime.correctionProfile();
+        ime.setCorrectionProfile(std::make_shared<PinyinCorrectionProfile>(
+            BuiltinPinyinCorrectionProfile::Qwerty));
+        ime.setFuzzyFlags(PinyinFuzzyFlags{PinyinFuzzyFlag::F_H,
+                                           PinyinFuzzyFlag::Correction});
+        c.type("fangan");
+        auto candPyFuzzyVsCorr = c.candidatePinyins();
+        auto posOf = [&](PinyinSyllable syl) {
+            return std::ranges::find_if(
+                       candPyFuzzyVsCorr,
+                       [&](const auto &p) { return p.second == syl; }) -
+                   candPyFuzzyVsCorr.begin();
+        };
+        const PinyinSyllable sylHang(PinyinInitial::H, PinyinFinal::ANG);
+        const PinyinSyllable sylHan(PinyinInitial::H, PinyinFinal::AN);
+        const PinyinSyllable sylDan(PinyinInitial::D, PinyinFinal::AN);
+        const PinyinSyllable sylDang(PinyinInitial::D, PinyinFinal::ANG);
+        const auto sz = static_cast<ptrdiff_t>(candPyFuzzyVsCorr.size());
+        FCITX_ASSERT(posOf(sylHang) < sz && posOf(sylHan) < sz);
+        FCITX_ASSERT(posOf(sylDan) < sz && posOf(sylDang) < sz);
+        FCITX_ASSERT(posOf(sylHang) < posOf(sylDan));
+        FCITX_ASSERT(posOf(sylHan) < posOf(sylDan));
+        FCITX_ASSERT(posOf(sylHang) < posOf(sylDang));
+        FCITX_ASSERT(posOf(sylHan) < posOf(sylDang));
+        ime.setCorrectionProfile(savedCorrection);
+        ime.setFuzzyFlags(PinyinFuzzyFlag::None);
+
+        c.clear();
+        c.type("ni");
+        FCITX_ASSERT(
+            c.candidatePinyins() ==
+            (std::vector<std::pair<size_t, PinyinSyllable>>{
+                {2, PinyinSyllable(PinyinInitial::N, PinyinFinal::I)},
+                {1, PinyinSyllable(PinyinInitial::N, PinyinFinal::Invalid)}}));
+
+        c.clear();
+        c.type("xian");
+        FCITX_ASSERT(
+            c.candidatePinyins() ==
+            (std::vector<std::pair<size_t, PinyinSyllable>>{
+                {4, PinyinSyllable(PinyinInitial::X, PinyinFinal::IAN)},
+                {3, PinyinSyllable(PinyinInitial::X, PinyinFinal::IA)},
+                {2, PinyinSyllable(PinyinInitial::X, PinyinFinal::I)},
+                {1, PinyinSyllable(PinyinInitial::X, PinyinFinal::Invalid)}}));
+
+        c.clear();
+        c.type("shuang");
+        auto candPyShuang = c.candidatePinyins();
+        FCITX_ASSERT(
+            candPyShuang ==
+            (std::vector<std::pair<size_t, PinyinSyllable>>{
+                {6, PinyinSyllable(PinyinInitial::SH, PinyinFinal::UANG)},
+                {5, PinyinSyllable(PinyinInitial::SH, PinyinFinal::UAN)},
+                {4, PinyinSyllable(PinyinInitial::SH, PinyinFinal::UA)},
+                {3, PinyinSyllable(PinyinInitial::SH, PinyinFinal::U)},
+                {2, PinyinSyllable(PinyinInitial::SH, PinyinFinal::Invalid)},
+                {1, PinyinSyllable(PinyinInitial::S, PinyinFinal::Invalid)}}));
 
         // Pinning a longer raw segment to a shorter multibyte syllable ("lü")
         // must clamp cursor by UTF-8 character count rather than byte size.

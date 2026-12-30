@@ -899,16 +899,35 @@ PinyinContext::candidatePinyins() const {
 
     const auto flags = d->ime_->fuzzyFlags();
     const auto spProfile = d->matchState_.shuangpinProfile();
+    const auto correctionProfile = d->matchState_.correctionProfile();
     const auto distancePenalty =
         d->ime_->model()->unknownPenalty() / PINYIN_DISTANCE_PENALTY_FACTOR;
 
     struct CandidatePinyinInfo {
         bool hasScore = false;
         float score = -std::numeric_limits<float>::max();
-        bool isFuzzy = false;
+        bool inGraph = false;
+        bool isCorrection = false;
+        size_t fuzzyWeight = 0;
         bool isBareInitial = false;
         size_t inputLength = 0;
         PinyinSyllable syllable{PinyinInitial::Invalid, PinyinFinal::Invalid};
+    };
+
+    auto fuzzyWeightOf = [](PinyinFuzzyFlags f) -> size_t {
+        size_t weight = 0;
+        if (f.test(PinyinFuzzyFlag::Correction)) {
+            f = f.unset(PinyinFuzzyFlag::Correction);
+            weight += PINYIN_CORRECTION_FUZZY_FACTOR;
+        }
+        if (f.test(PinyinFuzzyFlag::AdvancedTypo)) {
+            f = f.unset(PinyinFuzzyFlag::AdvancedTypo);
+            weight += PINYIN_ADVACNED_TYPO_FUZZY_FACTOR;
+        }
+        if (f != PinyinFuzzyFlag::None) {
+            weight += 1;
+        }
+        return weight;
     };
 
     const SegmentGraphNode *sepFrom = nullptr;
@@ -919,13 +938,86 @@ PinyinContext::candidatePinyins() const {
         }
     }
 
-    std::map<std::pair<size_t, PinyinSyllable>, CandidatePinyinInfo> dedup;
+    std::map<PinyinSyllable, CandidatePinyinInfo> dedup;
+    auto addSegment =
+        [&](std::string_view segment, size_t inputLength, bool inGraph,
+            const std::map<PinyinSyllable, float> *bestExactScore,
+            const std::map<PinyinInitial, float> *bestInitialScore) {
+            const auto segFlags =
+                inGraph ? flags : flags.unset(PinyinFuzzyFlag::Correction);
+            const auto *segCorrection =
+                inGraph ? correctionProfile.get() : nullptr;
+            const auto syls =
+                spProfile ? PinyinEncoder::shuangpinToSyllablesWithFuzzyFlags(
+                                segment, *spProfile, segFlags)
+                          : PinyinEncoder::stringToSyllablesWithFuzzyFlags(
+                                segment, segCorrection, segFlags);
+            for (const auto &[initial, finals] : syls) {
+                if (initial == PinyinInitial::Invalid) {
+                    continue;
+                }
+                for (const auto &[final, fuzzy] : finals) {
+                    if (initial == PinyinInitial::Zero &&
+                        final == PinyinFinal::Invalid) {
+                        continue;
+                    }
+                    const PinyinSyllable syl(initial, final);
+                    CandidatePinyinInfo info;
+                    info.inGraph = inGraph;
+                    info.isCorrection = fuzzy.test(PinyinFuzzyFlag::Correction);
+                    info.fuzzyWeight = fuzzyWeightOf(fuzzy);
+                    info.isBareInitial = (final == PinyinFinal::Invalid);
+                    info.inputLength = inputLength;
+                    info.syllable = syl;
+                    if (info.isBareInitial) {
+                        if (bestInitialScore) {
+                            if (auto iter = bestInitialScore->find(initial);
+                                iter != bestInitialScore->end()) {
+                                info.hasScore = true;
+                                info.score = iter->second;
+                            }
+                        }
+                    } else if (bestExactScore) {
+                        if (auto iter = bestExactScore->find(syl);
+                            iter != bestExactScore->end()) {
+                            info.hasScore = true;
+                            info.score = iter->second;
+                        }
+                    }
+
+                    if (auto [iter, inserted] = dedup.emplace(syl, info);
+                        !inserted) {
+                        const bool better =
+                            info.fuzzyWeight != iter->second.fuzzyWeight
+                                ? info.fuzzyWeight < iter->second.fuzzyWeight
+                                : std::make_tuple(info.inGraph, info.hasScore,
+                                                  info.score,
+                                                  info.inputLength) >
+                                      std::make_tuple(iter->second.inGraph,
+                                                      iter->second.hasScore,
+                                                      iter->second.score,
+                                                      iter->second.inputLength);
+                        if (better) {
+                            iter->second = info;
+                        }
+                    }
+                }
+            }
+        };
+
+    const size_t maxPrefixLen =
+        std::min<size_t>(spProfile ? 2 : 6, size() - start);
+    uint8_t seenLengths = 0;
+
     for (const auto &nextNode : startNode->nexts()) {
         const auto segment = d->segs_.segment(*startNode, nextNode);
         if (segment.empty() || segment.starts_with("'")) {
             continue;
         }
         const size_t inputLength = nextNode.index() - startNode->index();
+        if (inputLength <= maxPrefixLen) {
+            seenLengths |= static_cast<uint8_t>(1U << inputLength);
+        }
         const float adjust =
             static_cast<float>(d->segs_.distanceToEnd(nextNode)) *
             distancePenalty;
@@ -962,53 +1054,20 @@ PinyinContext::candidatePinyins() const {
             }
         }
 
-        const auto syls =
-            spProfile ? PinyinEncoder::shuangpinToSyllablesWithFuzzyFlags(
-                            segment, *spProfile, flags)
-                      : PinyinEncoder::stringToSyllablesWithFuzzyFlags(
-                            segment, d->ime_->correctionProfile().get(), flags);
-        for (const auto &[initial, finals] : syls) {
-            if (initial == PinyinInitial::Invalid) {
-                continue;
-            }
-            for (const auto &[final, fuzzy] : finals) {
-                if (initial == PinyinInitial::Zero &&
-                    final == PinyinFinal::Invalid) {
-                    continue;
-                }
-                const PinyinSyllable syl(initial, final);
-                CandidatePinyinInfo info;
-                info.isFuzzy = (fuzzy != PinyinFuzzyFlag::None);
-                info.isBareInitial = (final == PinyinFinal::Invalid);
-                info.inputLength = inputLength;
-                info.syllable = syl;
-                if (info.isBareInitial) {
-                    if (auto iter = bestInitialScore.find(initial);
-                        iter != bestInitialScore.end()) {
-                        info.hasScore = true;
-                        info.score = iter->second;
-                    }
-                } else {
-                    if (auto iter = bestExactScore.find(syl);
-                        iter != bestExactScore.end()) {
-                        info.hasScore = true;
-                        info.score = iter->second;
-                    }
-                }
+        addSegment(segment, inputLength, /*inGraph=*/true, &bestExactScore,
+                   &bestInitialScore);
+    }
 
-                const auto key = std::make_pair(inputLength, syl);
-                if (auto [iter, inserted] = dedup.emplace(key, info);
-                    !inserted) {
-                    if (std::make_tuple(info.hasScore, info.score,
-                                        !info.isFuzzy) >
-                        std::make_tuple(iter->second.hasScore,
-                                        iter->second.score,
-                                        !iter->second.isFuzzy)) {
-                        iter->second = info;
-                    }
-                }
-            }
+    const auto remaining = std::string_view(userInput()).substr(start);
+    for (size_t len = 1; len <= maxPrefixLen; ++len) {
+        if (remaining[len - 1] == '\'') {
+            break;
         }
+        if (seenLengths & static_cast<uint8_t>(1U << len)) {
+            continue;
+        }
+        addSegment(remaining.substr(0, len), len, /*inGraph=*/false, nullptr,
+                   nullptr);
     }
 
     std::vector<CandidatePinyinInfo> sorted;
@@ -1019,14 +1078,20 @@ PinyinContext::candidatePinyins() const {
     std::sort(
         sorted.begin(), sorted.end(),
         [](const CandidatePinyinInfo &lhs, const CandidatePinyinInfo &rhs) {
+            if (lhs.inGraph != rhs.inGraph) {
+                return lhs.inGraph > rhs.inGraph;
+            }
+            if (lhs.isCorrection != rhs.isCorrection) {
+                return !lhs.isCorrection;
+            }
             if (lhs.hasScore != rhs.hasScore) {
                 return lhs.hasScore > rhs.hasScore;
             }
             if (lhs.hasScore && lhs.score != rhs.score) {
                 return lhs.score > rhs.score;
             }
-            if (lhs.isFuzzy != rhs.isFuzzy) {
-                return !lhs.isFuzzy;
+            if (lhs.fuzzyWeight != rhs.fuzzyWeight) {
+                return lhs.fuzzyWeight < rhs.fuzzyWeight;
             }
             if (lhs.isBareInitial != rhs.isBareInitial) {
                 return !lhs.isBareInitial;

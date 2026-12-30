@@ -843,6 +843,11 @@ bool PinyinContext::canCancel() const {
     return !d->actions_.empty();
 }
 
+size_t PinyinContext::pinnedEnd() const {
+    FCITX_D();
+    return d->pinnedEnd();
+}
+
 bool PinyinContext::pinPinyin(size_t inputLength, PinyinSyllable syllable) {
     FCITX_D();
     const size_t start = d->nextPinStart();

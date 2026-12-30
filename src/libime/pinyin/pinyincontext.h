@@ -74,6 +74,17 @@ public:
     bool canCancel() const;
 
     /**
+     * End offset in userInput() of the selected and active pinned prefix.
+     *
+     * Always satisfies selectedLength() <= pinnedEnd() <= cursor() <= size().
+     * Equal to selectedLength() when there are no active pins in the
+     * unselected part.
+     *
+     * @since 1.1.19
+     */
+    size_t pinnedEnd() const;
+
+    /**
      * Pin the next inputLength bytes starting after the current selected and
      * pinned prefix to a specific syllable.
      *

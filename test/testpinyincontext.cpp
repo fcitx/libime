@@ -602,11 +602,13 @@ int main() {
         FCITX_ASSERT(woIdx < c.candidates().size());
         c.select(woIdx);
         FCITX_ASSERT(c.selectedLength() == 2);
+        FCITX_ASSERT(c.pinnedEnd() == 5);
         FCITX_ASSERT(c.selectedSentence() == "我");
         FCITX_ASSERT(c.candidateSet().contains("反感"));
         FCITX_ASSERT(!c.candidateSet().contains("方案"));
 
         FCITX_ASSERT(c.pinPinyin(3, sylGan));
+        FCITX_ASSERT(c.pinnedEnd() == 8);
         // Nothing left after pinning all 8 bytes.
         FCITX_ASSERT(c.candidatePinyins().empty());
         FCITX_ASSERT(!c.pinPinyin(1, sylGan));
@@ -615,19 +617,23 @@ int main() {
         // -> unpin wo.
         c.cancel();
         FCITX_ASSERT(c.selectedLength() == 2);
+        FCITX_ASSERT(c.pinnedEnd() == 5);
         FCITX_ASSERT(c.candidateSet().contains("反感"));
         FCITX_ASSERT(!c.candidateSet().contains("方案"));
 
         c.cancel();
         FCITX_ASSERT(c.selectedLength() == 0);
+        FCITX_ASSERT(c.pinnedEnd() == 5);
         FCITX_ASSERT(c.candidateSet().contains("我反感"));
         FCITX_ASSERT(!c.candidateSet().contains("我方案"));
 
         c.cancel();
         FCITX_ASSERT(c.canCancel());
+        FCITX_ASSERT(c.pinnedEnd() == 2);
 
         c.cancel();
         FCITX_ASSERT(!c.canCancel());
+        FCITX_ASSERT(c.pinnedEnd() == 0);
 
         // Cursor invariant: pinnedEnd <= cursor.
         // Moving cursor left cancels pins (and selections) past cursor;
@@ -653,6 +659,7 @@ int main() {
         // setCursor(3) cancels Pin(2..5, fan) while keeping Select(0..2, "我").
         c.setCursor(3);
         FCITX_ASSERT(c.selectedLength() == 2);
+        FCITX_ASSERT(c.pinnedEnd() == 2);
         FCITX_ASSERT(c.candidateSet().contains("方案"));
 
         // Re-pin fan on "wofan", then backspace at end invalidates Pin(2..5)
@@ -683,13 +690,24 @@ int main() {
         c.clear();
         c.type("wofangan");
         FCITX_ASSERT(c.pinPinyin(2, sylWo));
-        FCITX_ASSERT(c.pinPinyin(3, sylFan));
+        FCITX_ASSERT(c.pinnedEnd() == 2);
         c.selectCustom(1, "W");
         FCITX_ASSERT(c.selectedLength() == 1);
+        FCITX_ASSERT(c.pinnedEnd() == 1);
+        c.cancel();
+        FCITX_ASSERT(c.selectedLength() == 0);
+        FCITX_ASSERT(c.pinnedEnd() == 2);
+
+        FCITX_ASSERT(c.pinPinyin(3, sylFan));
+        FCITX_ASSERT(c.pinnedEnd() == 5);
+        c.selectCustom(1, "W");
+        FCITX_ASSERT(c.selectedLength() == 1);
+        FCITX_ASSERT(c.pinnedEnd() == 5);
         FCITX_ASSERT(c.preedit(PinyinPreeditMode::Pinyin) == "Wo fan gan")
             << c.preedit(PinyinPreeditMode::Pinyin);
         c.cancel();
         FCITX_ASSERT(c.selectedLength() == 0);
+        FCITX_ASSERT(c.pinnedEnd() == 5);
         FCITX_ASSERT(c.preedit(PinyinPreeditMode::Pinyin) == "wo fan gan")
             << c.preedit(PinyinPreeditMode::Pinyin);
         FCITX_ASSERT(c.candidateSet().contains("我反感"));
@@ -767,6 +785,7 @@ int main() {
             !c.pinPinyin(3, PinyinSyllable(PinyinInitial::X, PinyinFinal::I)));
         FCITX_ASSERT(
             c.pinPinyin(2, PinyinSyllable(PinyinInitial::X, PinyinFinal::I)));
+        FCITX_ASSERT(c.pinnedEnd() == 2);
         auto candPyAfterSep = c.candidatePinyins();
         FCITX_ASSERT(
             candPyAfterSep ==
@@ -774,6 +793,7 @@ int main() {
                 {2, PinyinSyllable(PinyinInitial::Zero, PinyinFinal::AN)}}));
         FCITX_ASSERT(c.pinPinyin(
             2, PinyinSyllable(PinyinInitial::Zero, PinyinFinal::AN)));
+        FCITX_ASSERT(c.pinnedEnd() == 5);
         FCITX_ASSERT(c.candidateSet().contains("西安"));
 
         // Pinning a longer raw segment to a shorter multibyte syllable ("lü")

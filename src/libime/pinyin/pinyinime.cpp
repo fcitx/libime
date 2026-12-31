@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 #include "pinyinime.h"
+#include <cmath>
 #include <cstddef>
 #include <limits>
 #include <memory>
@@ -49,6 +50,7 @@ public:
     std::unique_ptr<PinyinDecoder> decoder_;
     std::shared_ptr<const ShuangpinProfile> spProfile_;
     std::shared_ptr<const PinyinCorrectionProfile> correctionProfile_;
+    float correctionPenaltyScale_ = 1.0F;
     size_t nbest_ = 1;
     size_t beamSize_ = Decoder::beamSizeDefault;
     size_t frameSize_ = Decoder::frameSizeDefault;
@@ -226,6 +228,22 @@ std::shared_ptr<const PinyinCorrectionProfile>
 PinyinIME::correctionProfile() const {
     FCITX_D();
     return d->correctionProfile_;
+}
+
+float PinyinIME::correctionPenaltyScale() const {
+    FCITX_D();
+    return d->correctionPenaltyScale_;
+}
+
+void PinyinIME::setCorrectionPenaltyScale(float scale) {
+    FCITX_D();
+    if (!(scale > 0.0F) || !std::isfinite(scale)) {
+        return;
+    }
+    if (d->correctionPenaltyScale_ != scale) {
+        d->correctionPenaltyScale_ = scale;
+        emit<PinyinIME::optionChanged>();
+    }
 }
 
 } // namespace libime

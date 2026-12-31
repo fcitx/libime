@@ -7,9 +7,11 @@
 #include <algorithm>
 #include <cstddef>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <string>
 #include <fcitx-utils/log.h>
+#include <fcitx-utils/signals.h>
 #include "libime/core/historybigram.h"
 #include "libime/core/lattice.h"
 #include "libime/core/userlanguagemodel.h"
@@ -106,6 +108,34 @@ void testHistory(PinyinIME &ime) {
     FCITX_ASSERT(kuaiIndexNew == kuaiIndex);
 }
 
+void testCorrectionPenaltyScale(PinyinIME &ime) {
+    FCITX_ASSERT(ime.correctionPenaltyScale() == 1.0F);
+    int optionChangedCount = 0;
+    fcitx::ScopedConnection conn(ime.connect<PinyinIME::optionChanged>(
+        [&optionChangedCount]() { ++optionChangedCount; }));
+
+    // Setting same value or invalid values should not change state or emit.
+    ime.setCorrectionPenaltyScale(1.0F);
+    ime.setCorrectionPenaltyScale(0.0F);
+    ime.setCorrectionPenaltyScale(-2.0F);
+    ime.setCorrectionPenaltyScale(std::numeric_limits<float>::quiet_NaN());
+    ime.setCorrectionPenaltyScale(std::numeric_limits<float>::infinity());
+    FCITX_ASSERT(ime.correctionPenaltyScale() == 1.0F);
+    FCITX_ASSERT(optionChangedCount == 0);
+
+    // Valid update emits optionChanged once.
+    ime.setCorrectionPenaltyScale(2.5F);
+    FCITX_ASSERT(ime.correctionPenaltyScale() == 2.5F);
+    FCITX_ASSERT(optionChangedCount == 1);
+
+    ime.setCorrectionPenaltyScale(2.5F);
+    FCITX_ASSERT(optionChangedCount == 1);
+
+    ime.setCorrectionPenaltyScale(1.0F);
+    FCITX_ASSERT(ime.correctionPenaltyScale() == 1.0F);
+    FCITX_ASSERT(optionChangedCount == 2);
+}
+
 } // namespace
 
 int main() {
@@ -123,6 +153,7 @@ int main() {
     ime.setShuangpinProfile(
         std::make_shared<ShuangpinProfile>(ShuangpinBuiltinProfile::Xiaohe));
 
+    testCorrectionPenaltyScale(ime);
     testPinyin(ime);
     testShuangpin(ime);
     testHistory(ime);

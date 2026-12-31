@@ -68,6 +68,12 @@ public:
         std::shared_ptr<const PinyinCorrectionProfile> profile);
     std::shared_ptr<const PinyinCorrectionProfile> correctionProfile() const;
 
+    /**
+     * Scale factor applied to log10 key-weight penalties (default: 1.0).
+     */
+    float correctionPenaltyScale() const;
+    void setCorrectionPenaltyScale(float scale);
+
     float maxDistance() const;
     float minPath() const;
 

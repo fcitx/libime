@@ -7,6 +7,7 @@
 #define _FCITX_LIBIME_PINYIN_PINYINENCODER_H_
 
 #include <cstddef>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -236,6 +237,13 @@ private:
 
 LIBIMEPINYIN_EXPORT fcitx::LogMessageBuilder &
 operator<<(fcitx::LogMessageBuilder &log, PinyinSyllable syl);
+
+struct LIBIMEPINYIN_EXPORT PinyinKeyCandidate {
+    char key = '\0';
+    float weight = 1.0F;
+
+    bool operator==(const PinyinKeyCandidate &other) const = default;
+};
 
 template <typename FuzzyValue>
 using FuzzyPinyinSyllables = std::vector<

@@ -11,6 +11,7 @@
 #include <iostream>
 #include <memory>
 #include <ostream>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -1273,6 +1274,336 @@ int main() {
 
         c.clear();
         c.setUseShuangpin(false);
+        ime.setFuzzyFlags(savedFlags);
+    }
+
+    // 2D keyboard geometry, per-key weighted typing, dynamic cache isolation,
+    // and unified Shuangpin weighted correction.
+    {
+        auto savedFlags = ime.fuzzyFlags();
+        auto savedCorrection = ime.correctionProfile();
+        auto savedSp = ime.shuangpinProfile();
+        auto savedScale = ime.correctionPenaltyScale();
+
+        // 1. PinyinCorrectionProfile 2D layout geometry & candidatesAt().
+        auto qwerty2D = std::make_shared<PinyinCorrectionProfile>(
+            BuiltinPinyinCorrectionProfile::Qwerty2D);
+        auto fCands = qwerty2D->candidates('f');
+        FCITX_ASSERT(!fCands.empty() && fCands[0].key == 'f');
+        auto weightOf = [](std::span<const PinyinKeyCandidate> list,
+                           char ch) -> float {
+            auto iter = std::ranges::find(list, ch, &PinyinKeyCandidate::key);
+            return iter == list.end() ? -1.0F : iter->weight;
+        };
+        // Horizontal neighbor (d=1.0) > vertical (r, d=1.03) > diagonal (v,
+        // d=1.12) > farther diagonal (t, d=1.25).
+        FCITX_ASSERT(weightOf(fCands, 'd') > weightOf(fCands, 'r'));
+        FCITX_ASSERT(weightOf(fCands, 'r') > weightOf(fCands, 'v'));
+        FCITX_ASSERT(weightOf(fCands, 'v') > weightOf(fCands, 't'));
+        FCITX_ASSERT(weightOf(fCands, 't') > 0.0F);
+
+        // Touch coordinate halfway between 'a' (0.25, 1) and 's' (1.25, 1).
+        auto borderCands = qwerty2D->candidatesAt(0.80F, 1.0F);
+        FCITX_ASSERT(borderCands.size() >= 2);
+        FCITX_ASSERT(borderCands[0].key == 's');
+        FCITX_ASSERT(borderCands[1].key == 'a');
+        FCITX_ASSERT(borderCands[1].weight / borderCands[0].weight > 0.4F);
+
+        // 2. Vertical 2D correction in Full Pinyin ("zhlngguo" -> "中国",
+        // 'l' directly below 'o') works with Qwerty2D, not horizontal Qwerty.
+        auto qwerty1D = std::make_shared<PinyinCorrectionProfile>(
+            BuiltinPinyinCorrectionProfile::Qwerty);
+        ime.setFuzzyFlags(PinyinFuzzyFlag::Correction);
+        ime.setCorrectionProfile(qwerty1D);
+        c.clear();
+        c.type("zhlngguo");
+        FCITX_ASSERT(!c.candidateSet().contains("中国"));
+
+        ime.setCorrectionProfile(qwerty2D);
+        c.clear();
+        c.type("zhlngguo");
+        checkCandidateSet(c);
+        FCITX_ASSERT(c.candidateSet().contains("中国")) << c.sentence();
+
+        // 3. Per-key dynamic weights via type(primary, candidates) without any
+        // correctionProfile set, and verifying no stale LRU cache across
+        // differing weights on the exact same string ("nihap").
+        ime.setCorrectionProfile(nullptr);
+        c.clear();
+        c.type("niha");
+        const std::array<PinyinKeyCandidate, 2> borderlinePO = {
+            {{'p', 0.52F}, {'o', 0.48F}}};
+        FCITX_ASSERT(c.type('p', borderlinePO));
+        checkCandidateSet(c);
+        FCITX_ASSERT(c.candidateSet().contains("你好")) << c.sentence();
+        auto findScore = [&](const std::string &word) -> float {
+            for (const auto &cand : c.candidates()) {
+                if (cand.toString() == word) {
+                    return cand.score();
+                }
+            }
+            FCITX_ASSERT(false) << "Missing candidate: " << word;
+            return 0.0F;
+        };
+        const float borderlineScore = findScore("你好");
+
+        // Same string "nihap", now strongly centered on 'p': score for "你好"
+        // must drop significantly (proving cache didn't return stale score).
+        c.clear();
+        c.type("niha");
+        const std::array<PinyinKeyCandidate, 2> confidentP = {
+            {{'p', 0.99F}, {'o', 0.01F}}};
+        FCITX_ASSERT(c.type('p', confidentP));
+        const float confidentScore = findScore("你好");
+        FCITX_ASSERT(confidentScore < borderlineScore - 1.5F)
+            << "borderline=" << borderlineScore
+            << " confident=" << confidentScore;
+
+        // Mid-sentence clearMatchState() must not reuse tokens of live dynamic
+        // keys: typing a second dynamic key after setMaxSentenceLength() must
+        // receive a distinct token so the two segments do not collide in cache.
+        c.clear();
+        c.type("niha");
+        FCITX_ASSERT(c.type('p', borderlinePO));
+        c.type("niha");
+        FCITX_ASSERT(c.type('p', borderlinePO));
+        const float bothBorderlineScore = findScore("你好你好");
+
+        c.clear();
+        c.type("niha");
+        FCITX_ASSERT(c.type('p', borderlinePO));
+        c.setMaxSentenceLength(30);
+        c.type("niha");
+        FCITX_ASSERT(c.type('p', confidentP));
+        const float mixedScore = findScore("你好你好");
+        FCITX_ASSERT(mixedScore < bothBorderlineScore - 1.5F)
+            << "mixed=" << mixedScore
+            << " bothBorderline=" << bothBorderlineScore;
+        c.setMaxSentenceLength(-1);
+
+        // Mid-sentence setMaxSentenceLength() must keep segs_/lattice_ and
+        // matchState_ in sync so cross-boundary multi-syllable words still
+        // match when typing continues.
+        c.clear();
+        c.type("zhong");
+        c.setMaxSentenceLength(30);
+        c.type("guo");
+        FCITX_ASSERT(c.candidateSet().contains("中国")) << c.sentence();
+        c.setMaxSentenceLength(-1);
+
+        // Switching shuangpin mode while fully selected must also clear stale
+        // segs_/lattice_ before subsequent typing continues.
+        c.clear();
+        c.type("ni");
+        c.select(0);
+        FCITX_ASSERT(c.selected());
+        c.setUseShuangpin(true);
+        c.setUseShuangpin(false);
+        c.type("hao");
+        FCITX_ASSERT(c.candidateSet().contains("好")) << c.sentence();
+
+        // Explicit zero-cost lowercase candidates override uppercase or
+        // non-letter primary characters during segmentation and inner splits.
+        c.clear();
+        const std::array<PinyinKeyCandidate, 1> explicitN = {{{'n', 1.0F}}};
+        FCITX_ASSERT(c.type('X', explicitN));
+        c.type("ihao");
+        FCITX_ASSERT(c.candidateSet().contains("你好")) << c.sentence();
+
+        c.clear();
+        c.type("xian");
+        const std::array<PinyinKeyCandidate, 1> explicitG = {{{'g', 1.0F}}};
+        FCITX_ASSERT(c.type('1', explicitG));
+        c.type("ong");
+        FCITX_ASSERT(c.candidateSet().contains("仙公") ||
+                     c.candidateSet().contains("先公") ||
+                     c.candidateSet().contains("线公"))
+            << c.sentence();
+
+        ime.setFuzzyFlags(
+            {PinyinFuzzyFlag::Correction, PinyinFuzzyFlag::Inner});
+        c.clear();
+        const std::array<PinyinKeyCandidate, 1> explicitX = {{{'x', 1.0F}}};
+        FCITX_ASSERT(c.type('1', explicitX));
+        c.type("ian");
+        FCITX_ASSERT(c.candidateSet().contains("西安")) << c.sentence();
+
+        // Extreme dynamic weight ratios must not underflow to -inf cost.
+        c.clear();
+        const std::array<PinyinKeyCandidate, 2> extremeRatio = {
+            {{'x', 1e30F}, {'n', 1e-20F}}};
+        FCITX_ASSERT(c.type('x', extremeRatio));
+        c.type("ihao");
+        FCITX_ASSERT(!c.candidates().empty());
+        for (const auto &cand : c.candidates()) {
+            FCITX_ASSERT(std::isfinite(cand.score()));
+        }
+
+        // Tied zero-cost lowercase candidates emit Letter syllables for all
+        // tied keys when PinyinFuzzyFlag::Letter is enabled.
+        ime.setFuzzyFlags(
+            {PinyinFuzzyFlag::Correction, PinyinFuzzyFlag::Letter});
+        c.clear();
+        const std::array<PinyinKeyCandidate, 2> tiedAB = {
+            {{'a', 1.0F}, {'b', 1.0F}}};
+        FCITX_ASSERT(c.type('a', tiedAB));
+        const auto tiedPinyins = c.candidatePinyins();
+        const std::pair<size_t, PinyinSyllable> letterA{
+            1, PinyinSyllable(PinyinInitial::Zero, PinyinFinal::Letter_A)};
+        const std::pair<size_t, PinyinSyllable> letterB{
+            1, PinyinSyllable(PinyinInitial::Zero, PinyinFinal::Letter_B)};
+        FCITX_ASSERT(std::ranges::find(tiedPinyins, letterA) !=
+                     tiedPinyins.end());
+        FCITX_ASSERT(std::ranges::find(tiedPinyins, letterB) !=
+                     tiedPinyins.end());
+        ime.setFuzzyFlags(PinyinFuzzyFlag::Correction);
+
+        // 4. Explicit per-key candidates override correctionProfile fallback.
+        ime.setCorrectionProfile(qwerty2D);
+        c.clear();
+        c.type("zh");
+        const std::array<PinyinKeyCandidate, 1> exactLOnly = {{{'l', 1.0F}}};
+        FCITX_ASSERT(c.type('l', exactLOnly));
+        c.type("ngguo");
+        FCITX_ASSERT(!c.candidateSet().contains("中国"));
+
+        // 5. Mid-buffer cursor erase + weighted insert keeps weights aligned,
+        // and out-of-range erase is a no-op that preserves metadata alignment.
+        ime.setCorrectionProfile(nullptr);
+        c.clear();
+        c.type("nihao");
+        c.erase(1, 6);
+        c.erase(4, 2);
+        FCITX_ASSERT(c.userInput() == "nihao");
+        FCITX_ASSERT(c.type('a'));
+        FCITX_ASSERT(c.userInput() == "nihaoa");
+
+        c.clear();
+        c.type("niha");
+        FCITX_ASSERT(c.type('p', borderlinePO));
+        FCITX_ASSERT(c.type('p', confidentP));
+        // Erase index 4 (borderlinePO) so index 4 becomes the shifted
+        // confidentP on the exact same string prefix "nihap": lattice must not
+        // reuse the stale borderlinePO score.
+        c.erase(4, 5);
+        FCITX_ASSERT(c.userInput() == "nihap");
+        const float shiftedConfidentScore = findScore("你好");
+        FCITX_ASSERT(std::abs(shiftedConfidentScore - confidentScore) < 1e-4F)
+            << "shifted=" << shiftedConfidentScore
+            << " expected=" << confidentScore;
+
+        // Inserting a same-char key at index 4 shifts confidentP to index 5
+        // and puts borderlinePO at index 4.
+        c.setCursor(4);
+        FCITX_ASSERT(c.type('p', borderlinePO));
+        c.erase(5, 6);
+        FCITX_ASSERT(c.userInput() == "nihap");
+        const float reinsertedBorderlineScore = findScore("你好");
+        FCITX_ASSERT(std::abs(reinsertedBorderlineScore - borderlineScore) <
+                     1e-4F)
+            << "reinserted=" << reinsertedBorderlineScore
+            << " expected=" << borderlineScore;
+
+        c.clear();
+        c.type("zhlngguo");
+        c.erase(2, 3); // now "zhngguo"
+        c.setCursor(2);
+        const std::array<PinyinKeyCandidate, 2> borderlineLO = {
+            {{'l', 0.55F}, {'o', 0.45F}}};
+        FCITX_ASSERT(c.type('l', borderlineLO));
+        FCITX_ASSERT(c.userInput() == "zhlngguo");
+        FCITX_ASSERT(c.candidateSet().contains("中国")) << c.sentence();
+
+        // 6. correctionPenaltyScale scales the log10 penalty linearly.
+        ime.setCorrectionPenaltyScale(2.0F);
+        c.clear();
+        c.type("niha");
+        const std::array<PinyinKeyCandidate, 2> midPO = {
+            {{'p', 0.9F}, {'o', 0.1F}}};
+        FCITX_ASSERT(c.type('p', midPO));
+        const float scaled2Score = findScore("你好");
+
+        ime.setCorrectionPenaltyScale(0.5F);
+        c.clear();
+        c.type("niha");
+        FCITX_ASSERT(c.type('p', midPO));
+        const float scaledHalfScore = findScore("你好");
+        FCITX_ASSERT(scaledHalfScore > scaled2Score + 1.0F)
+            << "scale0.5=" << scaledHalfScore << " scale2=" << scaled2Score;
+        ime.setCorrectionPenaltyScale(savedScale);
+
+        // 7. Unified Shuangpin weighted correction (plain Xiaohe without
+        // pre-baked correctionProfile).
+        ime.setShuangpinProfile(std::make_shared<ShuangpinProfile>(
+            ShuangpinBuiltinProfile::Xiaohe));
+        c.setUseShuangpin(true);
+        ime.setCorrectionProfile(qwerty2D);
+        c.clear();
+        // Horizontal typo (n -> b for Xiaohe "lb" = lin).
+        c.type("bkqiln");
+        checkCandidateSet(c);
+        FCITX_ASSERT(c.candidateSet().contains("冰淇淋")) << c.sentence();
+
+        // Vertical 2D typo (g is diagonally above b in Qwerty2D).
+        c.clear();
+        c.type("bkqilg");
+        checkCandidateSet(c);
+        FCITX_ASSERT(c.candidateSet().contains("冰淇淋")) << c.sentence();
+
+        // Dynamic per-key touch weights in Shuangpin without correctionProfile.
+        ime.setCorrectionProfile(nullptr);
+        c.clear();
+        c.type("bkqil");
+        const std::array<PinyinKeyCandidate, 2> spTouchXB = {
+            {{'x', 0.55F}, {'b', 0.45F}}};
+        FCITX_ASSERT(c.type('x', spTouchXB));
+        checkCandidateSet(c);
+        FCITX_ASSERT(c.candidateSet().contains("冰淇淋")) << c.sentence();
+
+        // Explicit singleton Shuangpin candidates override PinyinIME's
+        // correctionProfile so exact keys do not trigger correction.
+        ime.setCorrectionProfile(qwerty1D);
+        c.clear();
+        c.type("bkqiln");
+        checkCandidateSet(c);
+        FCITX_ASSERT(c.candidateSet().contains("冰淇淋")) << c.sentence();
+
+        c.clear();
+        c.type("bkqi");
+        const std::array<PinyinKeyCandidate, 1> exactSpL = {{{'l', 1.0F}}};
+        const std::array<PinyinKeyCandidate, 1> exactSpN = {{{'n', 1.0F}}};
+        FCITX_ASSERT(c.type('l', exactSpL));
+        FCITX_ASSERT(c.type('n', exactSpN));
+        FCITX_ASSERT(!c.candidateSet().contains("冰淇淋")) << c.sentence();
+
+        // 8. Non-letter Shuangpin key (';' = ing in MS Shuangpin): exact input
+        // with Qwerty2D and bidirectional correction with a custom profile.
+        ime.setShuangpinProfile(
+            std::make_shared<ShuangpinProfile>(ShuangpinBuiltinProfile::MS));
+        ime.setCorrectionProfile(qwerty2D);
+        c.clear();
+        c.type("bzj;");
+        checkCandidateSet(c);
+        FCITX_ASSERT(c.candidateSet().contains("北京")) << c.sentence();
+
+        auto semiProfile = std::make_shared<PinyinCorrectionProfile>(
+            std::unordered_map<char, std::vector<char>>{{';', {'l'}},
+                                                        {'l', {';'}}});
+        ime.setCorrectionProfile(semiProfile);
+        c.clear();
+        c.type("bzjl");
+        checkCandidateSet(c);
+        FCITX_ASSERT(c.candidateSet().contains("北京")) << c.sentence();
+
+        c.clear();
+        c.type("uhh;");
+        checkCandidateSet(c);
+        FCITX_ASSERT(c.candidateSet().contains("上海")) << c.sentence();
+
+        c.clear();
+        c.setUseShuangpin(false);
+        ime.setShuangpinProfile(savedSp);
+        ime.setCorrectionProfile(savedCorrection);
         ime.setFuzzyFlags(savedFlags);
     }
 

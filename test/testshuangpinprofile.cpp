@@ -13,6 +13,7 @@
 #include <vector>
 #include <fcitx-utils/log.h>
 #include "libime/core/segmentgraph.h"
+#include "libime/pinyin/pinyincorrectionprofile.h"
 #include "libime/pinyin/pinyindata.h"
 #include "libime/pinyin/pinyinencoder.h"
 #include "libime/pinyin/shuangpinprofile.h"
@@ -570,6 +571,26 @@ int main() {
     checkSimpleParsing();
     checkAdvanceParsing();
     checkAdvanceParsing2();
+
+    // Deprecated correctionProfile constructors ignore correctionProfile and
+    // build the exact same table as the standard constructors.
+    {
+        PinyinCorrectionProfile qwerty(BuiltinPinyinCorrectionProfile::Qwerty);
+        ShuangpinProfile plain(ShuangpinBuiltinProfile::Xiaohe);
+        ShuangpinProfile deprecatedWithCorr(ShuangpinBuiltinProfile::Xiaohe,
+                                            &qwerty);
+        FCITX_ASSERT(deprecatedWithCorr.table() == plain.table());
+        FCITX_ASSERT(deprecatedWithCorr.validInitial() == plain.validInitial());
+
+        constexpr const char *miniSp = "[声母]\nzh=v\n[韵母]\nang=h\n";
+        std::istringstream ss1(miniSp);
+        std::istringstream ss2(miniSp);
+        ShuangpinProfile streamPlain(ss1);
+        ShuangpinProfile streamWithCorr(ss2, &qwerty);
+        FCITX_ASSERT(streamWithCorr.table() == streamPlain.table());
+        FCITX_ASSERT(streamWithCorr.validInitial() ==
+                     streamPlain.validInitial());
+    }
 
     return 0;
 }

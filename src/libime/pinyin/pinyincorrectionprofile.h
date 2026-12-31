@@ -148,9 +148,11 @@ public:
      *
      * New entries will be marked with PinyinFuzzyFlag::Correction
      *
+     * @deprecated Prefer candidates() / candidatesAt() with the online
+     * weighted matching pipeline instead of pre-expanding a full PinyinMap.
      * @see getPinyinMapV2
      */
-    const PinyinMap &pinyinMap() const;
+    LIBIMEPINYIN_DEPRECATED const PinyinMap &pinyinMap() const;
     /**
      * Return the correction mapping.
      *

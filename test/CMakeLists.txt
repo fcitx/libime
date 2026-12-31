@@ -40,6 +40,14 @@ endforeach()
 set_tests_properties(testsegmentgraph PROPERTIES TIMEOUT 30)
 set_tests_properties(testpinyindictionarygraph PROPERTIES TIMEOUT 30)
 
+include(CheckCXXCompilerFlag)
+check_cxx_compiler_flag(-Wno-deprecated-declarations HAVE_NO_DEPRECATED_DECLARATIONS)
+if (HAVE_NO_DEPRECATED_DECLARATIONS)
+    set_source_files_properties(
+        testpinyincorrectionprofile.cpp testshuangpinprofile.cpp
+        PROPERTIES COMPILE_OPTIONS "-Wno-deprecated-declarations")
+endif()
+
 if (ENABLE_DATA)
     add_dependencies(testmodel_unit lm)
     add_dependencies(testpinyinime_unit lm)

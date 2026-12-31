@@ -39,10 +39,21 @@ public:
     explicit ShuangpinProfile(ShuangpinBuiltinProfile profile);
     explicit ShuangpinProfile(std::istream &in);
 
-    explicit ShuangpinProfile(ShuangpinBuiltinProfile profile,
-                              const PinyinCorrectionProfile *correctionProfile);
-    explicit ShuangpinProfile(std::istream &in,
-                              const PinyinCorrectionProfile *correctionProfile);
+    /**
+     * @deprecated Shuangpin correction is now handled via
+     * PinyinIME::setCorrectionProfile(); the correctionProfile parameter is
+     * ignored.
+     */
+    LIBIMEPINYIN_DEPRECATED explicit ShuangpinProfile(
+        ShuangpinBuiltinProfile profile,
+        const PinyinCorrectionProfile *correctionProfile);
+    /**
+     * @deprecated Shuangpin correction is now handled via
+     * PinyinIME::setCorrectionProfile(); the correctionProfile parameter is
+     * ignored.
+     */
+    LIBIMEPINYIN_DEPRECATED explicit ShuangpinProfile(
+        std::istream &in, const PinyinCorrectionProfile *correctionProfile);
 
     FCITX_DECLARE_VIRTUAL_DTOR_COPY_AND_MOVE(ShuangpinProfile)
 

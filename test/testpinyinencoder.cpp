@@ -99,6 +99,26 @@ int main() {
     check("qie", PinyinFuzzyFlag::InnerShort, {"qi", "e"});
     check("qi'e", PinyinFuzzyFlag::Inner, {"qi", "'", "e"});
     check("nng", PinyinFuzzyFlag::InnerShort, {"n", "ng"});
+    check("ng", PinyinFuzzyFlag::None, {"ng"});
+    checkNot("ng", PinyinFuzzyFlag::None, {"n", "g"});
+    check("ng", PinyinFuzzyFlag::InnerShort, {"ng"});
+    check("ng", PinyinFuzzyFlag::InnerShort, {"n", "g"});
+    check("nge", PinyinFuzzyFlag::None, {"n", "ge"});
+    check("nge", PinyinFuzzyFlag::None, {"ng", "e"});
+    checkNot("nge", PinyinFuzzyFlag::None, {"n", "g", "e"});
+    check("ngan", PinyinFuzzyFlag::None, {"n", "gan"});
+    check("ngan", PinyinFuzzyFlag::None, {"ng", "an"});
+    checkNot("ngan", PinyinFuzzyFlag::None, {"n", "g", "an"});
+    check("nguo", PinyinFuzzyFlag::None, {"n", "guo"});
+    checkNot("nguo", PinyinFuzzyFlag::None, {"ng", "u", "o"});
+    check("ngong", PinyinFuzzyFlag::None, {"n", "gong"});
+    checkNot("ngong", PinyinFuzzyFlag::None, {"ng", "o", "ng"});
+    check("ngon", PinyinFuzzyFlag::None, {"ng", "o", "n"});
+    checkNot("ngon", PinyinFuzzyFlag::None, {"n", "g", "o", "n"});
+    check("ngon", PinyinFuzzyFlag::CommonTypo, {"n", "gon"});
+    checkNot("ngon", PinyinFuzzyFlag::CommonTypo, {"ng", "o", "n"});
+    check("ngo", PinyinFuzzyFlag::None, {"ng", "o"});
+    checkNot("ngo", PinyinFuzzyFlag::None, {"n", "g", "o"});
 
     FCITX_ASSERT(PinyinEncoder::stringToSyllables(
                      "niagn", PinyinFuzzyFlags{PinyinFuzzyFlag::L_N,
@@ -383,6 +403,43 @@ int main() {
         graph = PinyinEncoder::parseUserShuangpin("wokeyityxzboli", sp,
                                                   PinyinFuzzyFlag::Correction);
         dfs(graph, {"wo", "ke", "yi", "ty", "x", "z", "bo", "li"});
+    }
+
+    {
+        PinyinCorrectionProfile profile(
+            BuiltinPinyinCorrectionProfile::Qwerty2D);
+        // Vertical 2D correction: 'l' below 'o' -> "zhlngguo" segments as
+        // "zhlng" + "guo" and resolves to zhong.
+        auto graph = PinyinEncoder::parseUserPinyin(
+            "zhlngguo", &profile, PinyinFuzzyFlag::Correction);
+        dfs(graph, {"zhlng", "guo"});
+
+        auto syls = PinyinEncoder::stringToSyllablesWithFuzzyFlags(
+            "zhlng", &profile, PinyinFuzzyFlag::Correction);
+        bool foundZhong = false;
+        for (const auto &[initial, finals] : syls) {
+            if (initial == PinyinInitial::ZH) {
+                for (const auto &[final, f] : finals) {
+                    if (final == PinyinFinal::ONG &&
+                        f.test(PinyinFuzzyFlag::Correction)) {
+                        foundZhong = true;
+                    }
+                }
+            }
+        }
+        FCITX_ASSERT(foundZhong);
+
+        // Profile must be ignored when PinyinFuzzyFlag::Correction is not set,
+        // even for zero-cost remappings in a weighted profile.
+        PinyinCorrectionProfile remapProfile(
+            PinyinCorrectionProfile::weightedMapping, {{'x', {{'n', 1.0F}}}});
+        auto noCorrSyls = PinyinEncoder::stringToSyllablesWithFuzzyFlags(
+            "xi", &remapProfile, PinyinFuzzyFlag::None);
+        FCITX_ASSERT(noCorrSyls.size() == 1);
+        FCITX_ASSERT(noCorrSyls[0].first == PinyinInitial::X);
+        auto noCorrGraph = PinyinEncoder::parseUserPinyin(
+            "xao", &remapProfile, PinyinFuzzyFlag::None);
+        dfs(noCorrGraph, {"x", "ao"});
     }
 
     return 0;

@@ -45,7 +45,7 @@ void testBuiltinQwerty() {
     FCITX_ASSERT(std::ranges::equal(profile.candidates('F'), fCands));
     FCITX_ASSERT(profile.candidates('1').empty());
 
-    // Legacy correctionMap and pinyinMap stay intact.
+    // Legacy correctionMap and deprecated pinyinMap stay intact.
     FCITX_ASSERT(profile.correctionMap().contains('w'));
     auto [begin, end] = profile.pinyinMap().equal_range("zhyi");
     FCITX_ASSERT(begin != end);

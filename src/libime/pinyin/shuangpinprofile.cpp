@@ -6,7 +6,6 @@
 #include "shuangpinprofile.h"
 #include <algorithm>
 #include <cassert>
-#include <cstddef>
 #include <istream>
 #include <map>
 #include <memory>
@@ -15,14 +14,12 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 #include <fcitx-utils/charutils.h>
 #include <fcitx-utils/macros.h>
 #include <fcitx-utils/stringutils.h>
-#include "pinyincorrectionprofile.h"
 #include "pinyindata.h"
 #include "pinyinencoder.h"
 #include "shuangpindata.h"
@@ -44,7 +41,7 @@ public:
     ShuangpinProfile::ValidInputSetType validInitials_;
     ShuangpinProfile::TableType spTable_;
 
-    void buildShuangpinTable(const PinyinCorrectionProfile *correctionProfile) {
+    void buildShuangpinTable() {
         // Set up valid inputs.
         for (char c = 'a'; c <= 'z'; c++) {
             validInputs_.insert(c);
@@ -311,41 +308,6 @@ public:
             }
         }
 
-        std::vector<std::tuple<std::string, PinyinSyllable, PinyinFuzzyFlags>>
-            newEntries;
-
-        if (correctionProfile != nullptr) {
-            const auto &correctionMap = correctionProfile->correctionMap();
-            for (const auto &[input, pys] : spTable_) {
-                // Only apply correction on full shuangpin.
-                if (input.size() < 2) {
-                    continue;
-                }
-                for (size_t i = 0; i < input.size(); i++) {
-                    auto chr = input[i];
-                    auto swap = correctionMap.find(chr);
-                    if (swap == correctionMap.end() || swap->second.empty()) {
-                        continue;
-                    }
-                    std::string newInput = input;
-                    for (auto sub : swap->second) {
-                        newInput[i] = sub;
-                        for (const auto &x : pys) {
-                            newEntries.emplace_back(
-                                newInput, x.first,
-                                x.second | PinyinFuzzyFlag::Correction);
-                        }
-                        newInput[i] = chr;
-                    }
-                }
-            }
-        }
-
-        for (const auto &[input, syllable, flags] : newEntries) {
-            auto &pys = spTable_[input];
-            pys.emplace(syllable, flags);
-        }
-
         for (const auto &sp : spTable_) {
             assert(!sp.first.empty() && sp.first.size() <= 2);
             validInitials_.insert(sp.first[0]);
@@ -353,15 +315,15 @@ public:
     }
 };
 
+ShuangpinProfile::ShuangpinProfile(ShuangpinBuiltinProfile profile,
+                                   const PinyinCorrectionProfile *)
+    : ShuangpinProfile(profile) {}
+
+ShuangpinProfile::ShuangpinProfile(std::istream &in,
+                                   const PinyinCorrectionProfile *)
+    : ShuangpinProfile(in) {}
+
 ShuangpinProfile::ShuangpinProfile(ShuangpinBuiltinProfile profile)
-    : ShuangpinProfile::ShuangpinProfile(profile, nullptr) {}
-
-ShuangpinProfile::ShuangpinProfile(std::istream &in)
-    : ShuangpinProfile::ShuangpinProfile(in, nullptr) {}
-
-ShuangpinProfile::ShuangpinProfile(
-    ShuangpinBuiltinProfile profile,
-    const PinyinCorrectionProfile *correctionProfile)
     : d_ptr(std::make_unique<ShuangpinProfilePrivate>()) {
     FCITX_D();
     const SP_C *c = nullptr;
@@ -418,11 +380,10 @@ ShuangpinProfile::ShuangpinProfile(
                                PinyinEncoder::stringToInitial(s[i].strQP));
     }
 
-    d->buildShuangpinTable(correctionProfile);
+    d->buildShuangpinTable();
 }
 
-ShuangpinProfile::ShuangpinProfile(
-    std::istream &in, const PinyinCorrectionProfile *correctionProfile)
+ShuangpinProfile::ShuangpinProfile(std::istream &in)
     : d_ptr(std::make_unique<ShuangpinProfilePrivate>()) {
     FCITX_D();
     std::string lineBuf;
@@ -489,7 +450,7 @@ ShuangpinProfile::ShuangpinProfile(
         }
     }
 
-    d->buildShuangpinTable(correctionProfile);
+    d->buildShuangpinTable();
 }
 
 FCITX_DEFINE_DPTR_COPY_AND_DEFAULT_DTOR_AND_MOVE(ShuangpinProfile)

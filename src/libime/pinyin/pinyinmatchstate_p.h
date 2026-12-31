@@ -6,6 +6,7 @@
 #ifndef _FCITX_LIBIME_PINYIN_PINYINMATCHSTATE_P_H_
 #define _FCITX_LIBIME_PINYIN_PINYINMATCHSTATE_P_H_
 
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -16,6 +17,7 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include <boost/container/small_vector.hpp>
 #include <boost/container_hash/hash.hpp>
 #include <fcitx-utils/macros.h>
 #include <libime/core/lattice.h>
@@ -24,10 +26,16 @@
 #include <libime/pinyin/pinyinmatchstate.h>
 #include "libime/core/languagemodel.h"
 #include "libime/core/segmentgraph.h"
+#include "pinyindata_p.h"
+#include "pinyinencoder_p.h"
 
 namespace libime {
 
-using PinyinTriePosition = std::pair<uint64_t, size_t>;
+struct PinyinTriePosition {
+    uint64_t pos = 0;
+    float extraCost = 0.0F;
+    bool isCorrection = false;
+};
 using PinyinTriePositions = std::vector<PinyinTriePosition>;
 
 // Matching result for a specific PinyinTrie.
@@ -83,25 +91,27 @@ struct MatchedPinyinPath {
     PinyinDictFlags flags_;
 };
 
-class PinyinStringHasher {
+using PinyinCacheKey = boost::container::small_vector<uint16_t, 16>;
+
+class PinyinCacheKeyHasher {
 public:
-    explicit PinyinStringHasher(const SegmentGraph &graph,
-                                const PinyinContext *context = nullptr)
+    explicit PinyinCacheKeyHasher(const SegmentGraph &graph,
+                                  const PinyinContext *context = nullptr)
         : graph_(graph), context_(context) {}
 
     using is_transparent = void;
 
-    size_t operator()(const std::string &s) const {
-        boost::hash<char> hasher;
+    size_t operator()(const PinyinCacheKey &key) const {
+        boost::hash<uint16_t> hasher;
 
         size_t seed = 0;
-        for (char c : s) {
-            boost::hash_combine(seed, hasher(c));
+        for (uint16_t token : key) {
+            boost::hash_combine(seed, hasher(token));
         }
         return seed;
     }
 
-    std::string stringFor(const SegmentGraphPath &path) const;
+    PinyinCacheKey keyFor(const SegmentGraphPath &path) const;
 
     size_t operator()(const SegmentGraphPath &path) const;
 
@@ -110,22 +120,25 @@ private:
     const PinyinContext *context_ = nullptr;
 };
 
-class PinyinStringEqual {
+class PinyinCacheKeyEqual {
 public:
-    explicit PinyinStringEqual(const SegmentGraph &graph,
-                               const PinyinContext *context = nullptr)
+    explicit PinyinCacheKeyEqual(const SegmentGraph &graph,
+                                 const PinyinContext *context = nullptr)
         : graph_(graph), context_(context) {}
 
     using is_transparent = void;
 
-    bool operator()(const std::string &lhs, const std::string &rhs) const {
+    bool operator()(const PinyinCacheKey &lhs,
+                    const PinyinCacheKey &rhs) const {
         return lhs == rhs;
     }
 
-    bool operator()(const SegmentGraphPath &path, const std::string &s) const;
+    bool operator()(const SegmentGraphPath &path,
+                    const PinyinCacheKey &key) const;
 
-    bool operator()(const std::string &s, const SegmentGraphPath &path) const {
-        return (*this)(path, s);
+    bool operator()(const PinyinCacheKey &key,
+                    const SegmentGraphPath &path) const {
+        return (*this)(path, key);
     }
 
 private:
@@ -140,25 +153,44 @@ using MatchedPinyinPaths = std::vector<MatchedPinyinPath>;
 using NodeToMatchedPinyinPathsMap =
     std::unordered_map<const SegmentGraphNode *, MatchedPinyinPaths>;
 
-// A cache for all PinyinTries. From a pinyin string to its matched
-// PinyinTrieNode
+// A cache for all PinyinTries. From a token key to its matched PinyinTrieNode.
 using PinyinTrieNodeCache = std::unordered_map<
     const PinyinTrie *,
-    LRUCache<std::string, std::shared_ptr<MatchedPinyinTrieNodes>,
-             PinyinStringHasher, PinyinStringEqual>>;
+    LRUCache<PinyinCacheKey, std::shared_ptr<MatchedPinyinTrieNodes>,
+             PinyinCacheKeyHasher, PinyinCacheKeyEqual>>;
 
 // A cache for PinyinMatchResult.
 using PinyinMatchResultCache =
     std::unordered_map<const PinyinTrie *,
-                       LRUCache<std::string, std::vector<PinyinMatchResult>,
-                                PinyinStringHasher, PinyinStringEqual>>;
+                       LRUCache<PinyinCacheKey, std::vector<PinyinMatchResult>,
+                                PinyinCacheKeyHasher, PinyinCacheKeyEqual>>;
 
 class PinyinMatchStatePrivate {
 public:
+    // Token layout inside PinyinCacheKey (uint16_t):
+    //   0x0000                          : segment boundary separator
+    //   0x0001..0x00FF                  : deterministic static ASCII byte
+    //   pinnedTokenBase..dynamicBase-1  : compact validInitialFinal pinned ID
+    //   dynamicTokenBase..0xFFFF        : per-keystroke dynamic weight token
+    static constexpr uint16_t segmentSeparatorToken = 0x0000;
+    static constexpr uint16_t pinnedTokenBase = 0x0100;
+    static constexpr uint16_t bareInitialCount = static_cast<uint16_t>(
+        PinyinEncoder::lastInitial - PinyinEncoder::firstInitial);
+    static constexpr uint16_t dynamicTokenBase =
+        pinnedTokenBase + validInitialFinalCount + bareInitialCount;
+
     PinyinMatchStatePrivate(PinyinContext *context) : context_(context) {}
 
     static std::optional<PinyinSyllable>
     findPinnedSyllable(const PinyinContext *context, size_t start, size_t end);
+
+    // Return a token >= dynamicTokenBase if graph position has dynamic key
+    // weights, or 0 for deterministic static characters.
+    static uint16_t dynamicKeyToken(const PinyinContext *context, size_t index);
+
+    static std::vector<NormalizedKeyInput>
+    keyInputsForRange(const PinyinContext *context, size_t start, size_t end,
+                      std::string_view segment);
 
     PinyinContext *context_;
     NodeToMatchedPinyinPathsMap matchedPaths_;
@@ -166,116 +198,116 @@ public:
     PinyinMatchResultCache matchCacheMap_;
 };
 
-inline std::string
-PinyinStringHasher::stringFor(const SegmentGraphPath &path) const {
-    std::string result;
-    result.reserve(path.size() + path.back()->index() - path.front()->index() +
-                   1);
-    const auto &data = graph_.data();
+inline uint16_t pinyinByteToken(auto ch) {
+    return static_cast<uint16_t>(static_cast<unsigned char>(ch));
+}
+
+inline uint16_t pinyinPinnedToken(PinyinSyllable syl) {
+    if (syl.final() == PinyinFinal::Invalid) {
+        const int idx =
+            static_cast<int>(syl.initial()) - PinyinEncoder::firstInitial;
+        assert(idx >= 0 && idx < PinyinMatchStatePrivate::bareInitialCount);
+        return static_cast<uint16_t>(PinyinMatchStatePrivate::pinnedTokenBase +
+                                     validInitialFinalCount + idx);
+    }
+    const int encode =
+        ((static_cast<int>(syl.initial()) - PinyinEncoder::firstInitial) *
+         (PinyinEncoder::lastLetter - PinyinEncoder::firstFinal + 1)) +
+        (static_cast<int>(syl.final()) - PinyinEncoder::firstFinal);
+    assert(encode >= 0 &&
+           static_cast<size_t>(encode) < validInitialFinalIdTable.first.size());
+    const uint16_t id = validInitialFinalIdTable.first[encode];
+    assert(id != invalidInitialFinalId);
+    return static_cast<uint16_t>(PinyinMatchStatePrivate::pinnedTokenBase + id);
+}
+
+inline uint16_t pinyinCacheKeyTokenAt(const PinyinContext *context,
+                                      std::string_view data, size_t index) {
+    if (const uint16_t tok =
+            PinyinMatchStatePrivate::dynamicKeyToken(context, index);
+        tok >= PinyinMatchStatePrivate::dynamicTokenBase) {
+        return tok;
+    }
+    return pinyinByteToken(data[index]);
+}
+
+template <typename Emit>
+inline bool forEachPinyinCacheToken(const SegmentGraph &graph,
+                                    const PinyinContext *context,
+                                    const SegmentGraphPath &path, Emit &&emit) {
+    const auto &data = graph.data();
     auto iter = path.begin();
     while (iter + 1 < path.end()) {
         auto begin = (*iter)->index();
         auto end = (*std::next(iter))->index();
         iter++;
         if (const auto syl = PinyinMatchStatePrivate::findPinnedSyllable(
-                context_, begin, end)) {
-            result.push_back('\x01');
-            result.push_back(static_cast<char>(syl->initial()));
-            result.push_back(static_cast<char>(syl->final()));
-            result.push_back('|');
+                context, begin, end)) {
+            if (!emit(pinyinPinnedToken(*syl))) {
+                return false;
+            }
             continue;
         }
         if (data[begin] == '\'') {
             continue;
         }
         while (begin < end) {
-            result.push_back(data[begin]);
+            if (!emit(pinyinCacheKeyTokenAt(context, data, begin))) {
+                return false;
+            }
             begin++;
         }
-        result.push_back('|');
+        if (!emit(PinyinMatchStatePrivate::segmentSeparatorToken)) {
+            return false;
+        }
     }
+    return true;
+}
+
+inline PinyinCacheKey
+PinyinCacheKeyHasher::keyFor(const SegmentGraphPath &path) const {
+    PinyinCacheKey result;
+    result.reserve(path.size() + path.back()->index() - path.front()->index() +
+                   1);
+    forEachPinyinCacheToken(graph_, context_, path, [&result](uint16_t token) {
+        result.push_back(token);
+        return true;
+    });
     return result;
 }
 
 inline size_t
-PinyinStringHasher::operator()(const SegmentGraphPath &path) const {
+PinyinCacheKeyHasher::operator()(const SegmentGraphPath &path) const {
     if (path.size() <= 1) {
         return 0;
     }
 
-    boost::hash<char> hasher;
+    boost::hash<uint16_t> hasher;
     size_t seed = 0;
-    const auto &data = graph_.data();
-    auto iter = path.begin();
-    while (iter + 1 < path.end()) {
-        auto begin = (*iter)->index();
-        auto end = (*std::next(iter))->index();
-        iter++;
-        if (const auto syl = PinyinMatchStatePrivate::findPinnedSyllable(
-                context_, begin, end)) {
-            boost::hash_combine(seed, hasher('\x01'));
-            boost::hash_combine(seed,
-                                hasher(static_cast<char>(syl->initial())));
-            boost::hash_combine(seed, hasher(static_cast<char>(syl->final())));
-            boost::hash_combine(seed, hasher('|'));
-            continue;
-        }
-        if (data[begin] == '\'') {
-            continue;
-        }
-        while (begin < end) {
-            boost::hash_combine(seed, hasher(data[begin]));
-            begin++;
-        }
-        boost::hash_combine(seed, hasher('|'));
-    }
+    forEachPinyinCacheToken(graph_, context_, path,
+                            [&hasher, &seed](uint16_t token) {
+                                boost::hash_combine(seed, hasher(token));
+                                return true;
+                            });
     return seed;
 }
 
-inline bool PinyinStringEqual::operator()(const SegmentGraphPath &path,
-                                          const std::string &s) const {
+inline bool PinyinCacheKeyEqual::operator()(const SegmentGraphPath &path,
+                                            const PinyinCacheKey &key) const {
     if (path.size() <= 1) {
         return false;
     }
 
-    auto is = s.begin();
-    const auto &data = graph_.data();
-    auto iter = path.begin();
-    while (iter + 1 < path.end() && is != s.end()) {
-        auto begin = (*iter)->index();
-        auto end = (*std::next(iter))->index();
-        iter++;
-        if (const auto syl = PinyinMatchStatePrivate::findPinnedSyllable(
-                context_, begin, end)) {
-            if (std::distance(is, s.end()) < 4 || *is != '\x01' ||
-                *(is + 1) != static_cast<char>(syl->initial()) ||
-                *(is + 2) != static_cast<char>(syl->final()) ||
-                *(is + 3) != '|') {
+    auto is = key.begin();
+    const bool matched = forEachPinyinCacheToken(
+        graph_, context_, path, [&is, end = key.end()](uint16_t token) {
+            if (is == end || *is != token) {
                 return false;
             }
-            is += 4;
-            continue;
-        }
-        if (data[begin] == '\'') {
-            continue;
-        }
-        while (begin < end && is != s.end()) {
-            if (*is != data[begin]) {
-                return false;
-            }
-            is++;
-            begin++;
-        }
-        if (begin != end) {
-            return false;
-        }
-
-        if (is == s.end() || *is != '|') {
-            return false;
-        }
-        is++;
-    }
-    return iter + 1 == path.end() && is == s.end();
+            ++is;
+            return true;
+        });
+    return matched && is == key.end();
 }
 } // namespace libime
 

@@ -7,6 +7,8 @@
 #define _FCITX_LIBIME_PINYIN_PINYINDATA_P_H_
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <unordered_map>
@@ -74,6 +76,27 @@ constexpr std::array<bool, 1500> validInitialFinal = []() constexpr {
     }
     return result;
 }();
+
+inline constexpr uint16_t invalidInitialFinalId = 0xFFFF;
+
+// Compact compile-time ID in [0, validInitialFinalCount) for each valid
+// (initial, final) pair, or invalidInitialFinalId if invalid.
+inline constexpr std::pair<std::array<uint16_t, validInitialFinal.size()>,
+                           uint16_t>
+    validInitialFinalIdTable = []() constexpr {
+        std::array<uint16_t, validInitialFinal.size()> table{};
+        table.fill(invalidInitialFinalId);
+        uint16_t nextId = 0;
+        for (size_t i = 0; i < validInitialFinal.size(); ++i) {
+            if (validInitialFinal[i]) {
+                table[i] = nextId++;
+            }
+        }
+        return std::pair{table, nextId};
+    }();
+
+inline constexpr uint16_t validInitialFinalCount =
+    validInitialFinalIdTable.second;
 
 } // namespace libime
 

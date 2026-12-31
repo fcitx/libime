@@ -40,6 +40,14 @@ public:
     void setUseShuangpin(bool sp);
     bool useShuangpin() const;
 
+    using InputBuffer::type;
+
+    /**
+     * Type a single character accompanied by per-key weighted candidate letters
+     * (positive linear weights/likelihoods).
+     */
+    bool type(char primary, std::span<const PinyinKeyCandidate> candidates);
+
     void erase(size_t from, size_t to) override;
     void setCursor(size_t pos) override;
 

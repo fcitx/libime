@@ -44,12 +44,12 @@
 #include "constants.h"
 #include "pinyindecoder_p.h"
 #include "pinyinencoder.h"
+#include "pinyinencoder_p.h"
 #include "pinyinmatchstate_p.h"
 
 namespace libime {
 
 namespace {
-const float fuzzyCost = std::log10(0.5F);
 const size_t minimumLongWordLength = 3;
 const float invalidPinyinCost = -100.0F;
 const char pinyinHanziSep = '!';
@@ -110,12 +110,9 @@ inline void searchOneStep(
     nodes.splice(nodes.end(), std::move(extraNodes));
 }
 
-size_t fuzzyFactor(PinyinFuzzyFlags flags) {
+size_t nonCorrectionFuzzyFactor(PinyinFuzzyFlags flags) {
+    flags = flags.unset(PinyinFuzzyFlag::Correction);
     size_t factor = 0;
-    if (flags.test(PinyinFuzzyFlag::Correction)) {
-        flags = flags.unset(PinyinFuzzyFlag::Correction);
-        factor += PINYIN_CORRECTION_FUZZY_FACTOR;
-    }
     if (flags.test(PinyinFuzzyFlag::AdvancedTypo)) {
         flags = flags.unset(PinyinFuzzyFlag::AdvancedTypo);
         factor += PINYIN_ADVACNED_TYPO_FUZZY_FACTOR;
@@ -226,7 +223,7 @@ public:
     PinyinMatchContext(const PinyinMatchContext &) = delete;
 
     const SegmentGraph &graph_;
-    PinyinStringHasher hasher_;
+    PinyinCacheKeyHasher hasher_;
 
     const GraphMatchCallback &callback_;
     const std::unordered_set<const SegmentGraphNode *> &ignore_;
@@ -294,22 +291,19 @@ void PinyinDictionaryPrivate::addEmptyMatch(
                 continue;
             }
             currentMatches.emplace_back(&trie, 0, vec, flags_[i]);
-            currentMatches.back().triePositions().emplace_back(0, 0);
+            currentMatches.back().triePositions().push_back(
+                PinyinTriePosition{0, 0.0F, false});
         }
     }
 }
 
 PinyinTriePositions traverseAlongPathOneStepBySyllables(
-    const MatchedPinyinPath &path,
-    const MatchedPinyinSyllablesWithFuzzyFlags &syls) {
+    const MatchedPinyinPath &path, const MatchedWeightedPinyinSyllables &syls) {
     PinyinTriePositions positions;
     for (const auto &pr : path.triePositions()) {
-        uint64_t _pos;
-        size_t fuzzies;
-        std::tie(_pos, fuzzies) = pr;
         for (const auto &syl : syls) {
             // make a copy
-            auto pos = _pos;
+            auto pos = pr.pos;
             auto initial = static_cast<char>(syl.first);
             const auto resultRaw = path.trie()->traverseRaw(&initial, 1, pos);
             if (PinyinTrie::isNoPathRaw(resultRaw)) {
@@ -317,28 +311,71 @@ PinyinTriePositions traverseAlongPathOneStepBySyllables(
             }
             const auto &finals = syl.second;
 
-            auto updateNext = [fuzzies, &path, &positions](PinyinFinal pyFinal,
-                                                           size_t fuzzyFactor,
-                                                           auto pos) {
+            auto updateNext = [&pr, &path, &positions](
+                                  PinyinFinal pyFinal, float stepExtraCost,
+                                  bool stepIsCorrection, auto pos) {
                 auto final = static_cast<char>(pyFinal);
                 const auto resultRaw = path.trie()->traverseRaw(&final, 1, pos);
 
                 if (!PinyinTrie::isNoPathRaw(resultRaw)) {
-                    size_t newFuzzies = fuzzies + fuzzyFactor;
-                    positions.emplace_back(pos, newFuzzies);
+                    positions.push_back(PinyinTriePosition{
+                        .pos = pos,
+                        .extraCost = pr.extraCost + stepExtraCost,
+                        .isCorrection = pr.isCorrection || stepIsCorrection,
+                    });
                 }
             };
-            if (finals.size() > 1 || finals[0].first != PinyinFinal::Invalid) {
-                for (auto final : finals) {
-                    updateNext(final.first, fuzzyFactor(final.second), pos);
-                }
-            } else if (!path.flags_.test(PinyinDictFlag::FullMatch)) {
-                for (char test = PinyinEncoder::firstFinal;
-                     test <= PinyinEncoder::lastFinal; test++) {
-                    updateNext(static_cast<PinyinFinal>(test), 1, pos);
+            for (const auto &[pyFinal, weighted] : finals) {
+                if (pyFinal != PinyinFinal::Invalid) {
+                    const float stepCost =
+                        static_cast<float>(
+                            nonCorrectionFuzzyFactor(weighted.flags)) *
+                            PINYIN_FUZZY_COST +
+                        weighted.correctionCost;
+                    updateNext(pyFinal, stepCost, weighted.isCorrection, pos);
+                } else if (!path.flags_.test(PinyinDictFlag::FullMatch)) {
+                    const float baseCost =
+                        static_cast<float>(
+                            nonCorrectionFuzzyFactor(weighted.flags) + 1) *
+                            PINYIN_FUZZY_COST +
+                        weighted.correctionCost;
+                    for (char test = PinyinEncoder::firstFinal;
+                         test <= PinyinEncoder::lastFinal; test++) {
+                        updateNext(static_cast<PinyinFinal>(test), baseCost,
+                                   weighted.isCorrection, pos);
+                    }
                 }
             }
         }
+    }
+    if (positions.size() > 1) {
+        std::sort(
+            positions.begin(), positions.end(),
+            [](const PinyinTriePosition &lhs, const PinyinTriePosition &rhs) {
+                if (lhs.pos != rhs.pos) {
+                    return lhs.pos < rhs.pos;
+                }
+                if (lhs.isCorrection != rhs.isCorrection) {
+                    return !lhs.isCorrection;
+                }
+                return lhs.extraCost > rhs.extraCost;
+            });
+        PinyinTriePositions deduped;
+        deduped.reserve(positions.size());
+        for (const auto &item : positions) {
+            if (!deduped.empty() && deduped.back().pos == item.pos) {
+                if (deduped.back().isCorrection == item.isCorrection) {
+                    continue;
+                }
+                // item is corrected while previous for same pos is
+                // non-corrected: drop if non-corrected already has >= score.
+                if (deduped.back().extraCost >= item.extraCost) {
+                    continue;
+                }
+            }
+            deduped.push_back(item);
+        }
+        positions = std::move(deduped);
     }
     return positions;
 }
@@ -347,14 +384,9 @@ template <typename T>
 void matchWordsOnTrie(const PinyinTrie *userDict, const MatchedPinyinPath &path,
                       bool matchLongWord, const T &callback) {
     for (const auto &pr : path.triePositions()) {
-        uint64_t pos;
-        size_t fuzzies;
-        std::tie(pos, fuzzies) = pr;
-        const float extraCost = fuzzies * fuzzyCost;
-        // This is an inaccuration estimation, since fuzzies may contain real
-        // fuzzy pinyin. But since this value is 10, it is a good estimate.
-        // After all 10 fuzzies in a word is kinda impossible.
-        const bool isCorrection = fuzzies >= PINYIN_CORRECTION_FUZZY_FACTOR;
+        auto pos = pr.pos;
+        const float extraCost = pr.extraCost;
+        const bool isCorrection = pr.isCorrection;
         if (matchLongWord) {
             path.trie()->foreach(
                 [userDict, &path, &callback, extraCost, isCorrection](
@@ -375,7 +407,7 @@ void matchWordsOnTrie(const PinyinTrie *userDict, const MatchedPinyinPath &path,
                             lengthDiff > 0) {
                             return true;
                         }
-                        float overLengthCost = fuzzyCost * lengthDiff;
+                        float overLengthCost = PINYIN_FUZZY_COST * lengthDiff;
 
                         callback(encodedPinyin, hanzi,
                                  value + extraCost + overLengthCost,
@@ -449,12 +481,12 @@ bool PinyinDictionaryPrivate::matchWordsForOnePath(
             context.matchCacheMap_
                 ->try_emplace(
                     path.trie(),
-                    PinyinStringHasher(context.graph_, context.context_),
-                    PinyinStringEqual(context.graph_, context.context_))
+                    PinyinCacheKeyHasher(context.graph_, context.context_),
+                    PinyinCacheKeyEqual(context.graph_, context.context_))
                 .first->second;
         auto *result = matchCache.find(path.path_);
         if (!result) {
-            result = matchCache.insert(context.hasher_.stringFor(path.path_));
+            result = matchCache.insert(context.hasher_.keyFor(path.path_));
             result->clear();
 
             auto &items = *result;
@@ -525,18 +557,29 @@ void PinyinDictionaryPrivate::findMatchesBetween(
         return;
     }
 
-    MatchedPinyinSyllablesWithFuzzyFlags syls;
+    MatchedWeightedPinyinSyllables syls;
     if (const auto pinned = PinyinMatchStatePrivate::findPinnedSyllable(
             context.context_, prevNode.index(), currentNode.index())) {
-        syls.emplace_back(pinned->initial(),
-                          std::vector<std::pair<PinyinFinal, PinyinFuzzyFlags>>{
-                              {pinned->final(), PinyinFuzzyFlag::None}});
-    } else if (context.spProfile_) {
-        syls = PinyinEncoder::shuangpinToSyllablesWithFuzzyFlags(
-            pinyin, *context.spProfile_, context.flags_);
+        syls.emplace_back(
+            pinned->initial(),
+            std::vector<std::pair<PinyinFinal, WeightedPinyinFuzzy>>{
+                {pinned->final(), WeightedPinyinFuzzy{}}});
     } else {
-        syls = PinyinEncoder::stringToSyllablesWithFuzzyFlags(
-            pinyin, context.correctionProfile_.get(), context.flags_);
+        auto keys =
+            context.context_
+                ? PinyinMatchStatePrivate::keyInputsForRange(
+                      context.context_, prevNode.index(), currentNode.index(),
+                      pinyin)
+                : buildNormalizedKeyInputs(
+                      pinyin, context.flags_.test(PinyinFuzzyFlag::Correction)
+                                  ? context.correctionProfile_.get()
+                                  : nullptr);
+        if (context.spProfile_) {
+            syls = shuangpinToWeightedSyllables(keys, *context.spProfile_,
+                                                context.flags_);
+        } else {
+            syls = stringToWeightedSyllables(keys, context.flags_);
+        }
     }
     const MatchedPinyinPaths &prevMatchedPaths = matchedPathsMap[&prevNode];
     MatchedPinyinPaths newPaths;
@@ -551,16 +594,15 @@ void PinyinDictionaryPrivate::findMatchesBetween(
                 context.nodeCacheMap_
                     ->try_emplace(
                         path.trie(),
-                        PinyinStringHasher(context.graph_, context.context_),
-                        PinyinStringEqual(context.graph_, context.context_))
+                        PinyinCacheKeyHasher(context.graph_, context.context_),
+                        PinyinCacheKeyEqual(context.graph_, context.context_))
                     .first->second;
             auto *p = nodeCache.find(segmentPath);
             std::shared_ptr<MatchedPinyinTrieNodes> result;
             if (!p) {
                 result = std::make_shared<MatchedPinyinTrieNodes>(
                     path.trie(), path.size() + 1);
-                nodeCache.insert(context.hasher_.stringFor(segmentPath),
-                                 result);
+                nodeCache.insert(context.hasher_.keyFor(segmentPath), result);
                 result->triePositions_ =
                     traverseAlongPathOneStepBySyllables(path, syls);
             } else {

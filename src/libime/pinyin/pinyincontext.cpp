@@ -42,6 +42,7 @@
 #include "pinyindecoder.h"
 #include "pinyindecoder_p.h"
 #include "pinyinencoder.h"
+#include "pinyinencoder_p.h"
 #include "pinyinime.h"
 #include "pinyinmatchstate.h"
 #include "pinyinmatchstate_p.h"
@@ -608,6 +609,25 @@ PinyinMatchStatePrivate::findPinnedSyllable(const PinyinContext *context,
         return std::nullopt;
     }
     return context->d_func()->findActivePin(start, end);
+}
+
+uint16_t PinyinMatchStatePrivate::dynamicKeyToken(const PinyinContext *,
+                                                  size_t) {
+    return 0;
+}
+
+std::vector<NormalizedKeyInput>
+PinyinMatchStatePrivate::keyInputsForRange(const PinyinContext *context, size_t,
+                                           size_t, std::string_view segment) {
+    if (!context) {
+        return {};
+    }
+    const auto *ime = context->ime();
+    const auto *profile = ime->fuzzyFlags().test(PinyinFuzzyFlag::Correction)
+                              ? ime->correctionProfile().get()
+                              : nullptr;
+    return buildNormalizedKeyInputs(segment, profile,
+                                    ime->correctionPenaltyScale());
 }
 
 PinyinContext::PinyinContext(PinyinIME *ime)

@@ -6,7 +6,6 @@ set(LIBIME_PINYIN_HDRS
     pinyinencoder.h
     pinyinime.h
     pinyinmatchstate.h
-    pinyinmatchstate_p.h
     pinyinprediction.h
     pinyinpreedit.h
     shuangpindata.h

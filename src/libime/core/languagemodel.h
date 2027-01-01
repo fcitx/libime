@@ -40,6 +40,7 @@ public:
     virtual const State &beginState() const = 0;
     virtual const State &nullState() const = 0;
     virtual WordIndex index(std::string_view view) const = 0;
+    /// Return the log10 probability score (<= 0) for word given state.
     virtual float score(const State &state, const WordNode &word,
                         State &out) const = 0;
     virtual bool isUnknown(WordIndex idx, std::string_view view) const = 0;

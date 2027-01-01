@@ -111,18 +111,33 @@ bool DecoderPrivate::buildLattice(
             std::pair<const SegmentGraphNode *, const SegmentGraphNode *>>>
         frames;
 
-    auto dictMatchCallback = [this, &graph, &frames, q, frameSize](
+    auto singleWordScore = [this](const LatticeNode &node) {
+        State dummy;
+        WordNode wordNode(node.word(), node.idx());
+        return model_->score(model_->nullState(), wordNode, dummy);
+    };
+
+    auto dictMatchCallback = [this, &graph, &frames, q, frameSize,
+                              &singleWordScore](
                                  const SegmentGraphPath &path, WordNode &word,
                                  float adjust,
                                  std::unique_ptr<LatticeNodeData> data) {
-        if (InvalidWordIndex == word.idx()) {
-            auto idx = model_->index(word.word());
-            word.setIdx(idx);
-        }
         assert(path.front());
         auto &frame = frames[std::make_pair(path.front(), path.back())];
         const bool applyFrameSize =
             path.front() != &graph.start() && frameSize > 0;
+        // LM log10 probabilities are always <= 0, so adjust is an exact upper
+        // bound on singleWordScore(word) + adjust. Once the min-heap for this
+        // frame is full, any candidate with adjust <= heap minimum cannot beat
+        // the current top frameSize entries.
+        if (applyFrameSize && frame.size() == frameSize &&
+            adjust <= frame[0]->score()) {
+            return;
+        }
+        if (InvalidWordIndex == word.idx()) {
+            auto idx = model_->index(word.word());
+            word.setIdx(idx);
+        }
         auto *node = q->createLatticeNode(
             graph, model_, word.word(), word.idx(), path, model_->nullState(),
             adjust, std::move(data), frame.empty());
@@ -134,7 +149,7 @@ bool DecoderPrivate::buildLattice(
         if (!applyFrameSize) {
             return;
         }
-        // Make a maximum heap.
+        // Make a minimum heap so frame[0] holds the lowest score in the frame.
         auto scoreGreaterThan = [](const auto &lhs, const auto &rhs) {
             return lhs->score() > rhs->score();
         };
@@ -142,13 +157,12 @@ bool DecoderPrivate::buildLattice(
         if (frame.size() == frameSize) {
             for (auto &n : frame) {
                 // Cache the score here.
-                n->setScore(model_->singleWordScore(n->word()) + n->cost());
+                n->setScore(singleWordScore(*n) + n->cost());
             }
             std::make_heap(frame.begin(), frame.end(), scoreGreaterThan);
         } else if (frame.size() == frameSize + 1) {
             // Cache the score here.
-            node->setScore(model_->singleWordScore(node->word()) +
-                           node->cost());
+            node->setScore(singleWordScore(*node) + node->cost());
             // Take a short cut, check if node score greater than minimum
             if (scoreGreaterThan(node, frame[0])) {
                 std::push_heap(frame.begin(), frame.end(), scoreGreaterThan);

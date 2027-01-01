@@ -297,6 +297,12 @@ void PinyinDictionaryPrivate::addEmptyMatch(
     }
 }
 
+// Prune cross-syllable correction cross-products in multi-word trie expansion
+// once cumulative log10 penalty drops below -5.5, and skip long-word subtree
+// scans for heavily penalized corrected nodes.
+constexpr float kWordMultiCorrectionCostLimit = -5.5F;
+constexpr float kCorrectionLongWordCostLimit = -2.0F;
+
 PinyinTriePositions traverseAlongPathOneStepBySyllables(
     const MatchedPinyinPath &path, const MatchedWeightedPinyinSyllables &syls) {
     PinyinTriePositions positions;
@@ -314,13 +320,18 @@ PinyinTriePositions traverseAlongPathOneStepBySyllables(
             auto updateNext = [&pr, &path, &positions](
                                   PinyinFinal pyFinal, float stepExtraCost,
                                   bool stepIsCorrection, auto pos) {
+                const float nextExtraCost = pr.extraCost + stepExtraCost;
+                if (pr.isCorrection && stepIsCorrection &&
+                    nextExtraCost < kWordMultiCorrectionCostLimit) {
+                    return;
+                }
                 auto final = static_cast<char>(pyFinal);
                 const auto resultRaw = path.trie()->traverseRaw(&final, 1, pos);
 
                 if (!PinyinTrie::isNoPathRaw(resultRaw)) {
                     positions.push_back(PinyinTriePosition{
                         .pos = pos,
-                        .extraCost = pr.extraCost + stepExtraCost,
+                        .extraCost = nextExtraCost,
                         .isCorrection = pr.isCorrection || stepIsCorrection,
                     });
                 }
@@ -375,6 +386,19 @@ PinyinTriePositions traverseAlongPathOneStepBySyllables(
             }
             deduped.push_back(item);
         }
+        // Order exact / higher-cost positions first so downstream frame
+        // pruning can raise its threshold before seeing heavy corrections.
+        std::sort(
+            deduped.begin(), deduped.end(),
+            [](const PinyinTriePosition &lhs, const PinyinTriePosition &rhs) {
+                if (lhs.extraCost != rhs.extraCost) {
+                    return lhs.extraCost > rhs.extraCost;
+                }
+                if (lhs.isCorrection != rhs.isCorrection) {
+                    return !lhs.isCorrection;
+                }
+                return lhs.pos < rhs.pos;
+            });
         positions = std::move(deduped);
     }
     return positions;
@@ -387,7 +411,8 @@ void matchWordsOnTrie(const PinyinTrie *userDict, const MatchedPinyinPath &path,
         auto pos = pr.pos;
         const float extraCost = pr.extraCost;
         const bool isCorrection = pr.isCorrection;
-        if (matchLongWord) {
+        if (matchLongWord &&
+            (!isCorrection || extraCost > kCorrectionLongWordCostLimit)) {
             path.trie()->foreach(
                 [userDict, &path, &callback, extraCost, isCorrection](
                     PinyinTrie::value_type value, size_t len, uint64_t pos) {

@@ -674,41 +674,9 @@ public:
         if (keys.empty()) {
             return;
         }
-        const size_t limit = std::min<size_t>(keys.size(), maxPinyinLength);
-        auto dfs = [&](auto &self, int16_t nodeIdx, size_t depth, float accCost,
-                       size_t corrCount) -> void {
-            if (depth > 0) {
-                visitor(depth, nodes_[nodeIdx], accCost, corrCount > 0);
-            }
-            if (depth == limit) {
-                return;
-            }
-            const auto &node = nodes_[nodeIdx];
-            for (const auto &cand : keys[depth].candidates()) {
-                if (!fcitx::charutils::islower(cand.key)) {
-                    continue;
-                }
-                const int16_t nextIdx = node.children[cand.key - 'a'];
-                if (nextIdx < 0) {
-                    continue;
-                }
-                const bool isStepCorr = cand.cost < 0.0F;
-                if (isStepCorr && !allowCorrection) {
-                    continue;
-                }
-                const size_t nextCorr = corrCount + (isStepCorr ? 1 : 0);
-                const float nextCost = accCost + cand.cost;
-                if (nextCorr > kMaxCorrectionsPerSyllable) {
-                    continue;
-                }
-                if (nextCorr >= 2 &&
-                    nextCost < kSyllableMultiCorrectionCostLimit) {
-                    continue;
-                }
-                self(self, nextIdx, depth + 1, nextCost, nextCorr);
-            }
-        };
-        dfs(dfs, 0, 0, 0.0F, 0);
+        traverseImpl<false>(keys,
+                            std::min<size_t>(keys.size(), maxPinyinLength),
+                            allowCorrection, visitor);
     }
 
     template <typename Visitor>
@@ -718,15 +686,44 @@ public:
         if (keys.empty() || keys.size() > maxPinyinLength) {
             return;
         }
-        const size_t targetLen = keys.size();
+        traverseImpl<true>(keys, keys.size(), allowCorrection, visitor);
+    }
+
+private:
+    template <bool ExactOnly, typename Visitor>
+    void traverseImpl(std::span<const NormalizedKeyInput> keys, size_t limit,
+                      bool allowCorrection, const Visitor &visitor) const {
         auto dfs = [&](auto &self, int16_t nodeIdx, size_t depth, float accCost,
                        size_t corrCount) -> void {
-            if (depth == targetLen) {
-                visitor(nodes_[nodeIdx], accCost, corrCount > 0);
-                return;
+            if constexpr (ExactOnly) {
+                if (depth == limit) {
+                    visitor(nodes_[nodeIdx], accCost, corrCount > 0);
+                    return;
+                }
+            } else {
+                if (depth > 0) {
+                    visitor(depth, nodes_[nodeIdx], accCost, corrCount > 0);
+                }
+                if (depth == limit) {
+                    return;
+                }
             }
             const auto &node = nodes_[nodeIdx];
             for (const auto &cand : keys[depth].candidates()) {
+                size_t nextCorr = corrCount;
+                float nextCost = accCost;
+                if (cand.cost < 0.0F) {
+                    if (!allowCorrection) {
+                        break;
+                    }
+                    nextCorr = corrCount + 1;
+                    nextCost = accCost + cand.cost;
+                    if (nextCorr > kMaxCorrectionsPerSyllable ||
+                        (nextCorr >= 2 &&
+                         nextCost < kSyllableMultiCorrectionCostLimit)) {
+                        break;
+                    }
+                }
                 if (!fcitx::charutils::islower(cand.key)) {
                     continue;
                 }
@@ -734,26 +731,11 @@ public:
                 if (nextIdx < 0) {
                     continue;
                 }
-                const bool isStepCorr = cand.cost < 0.0F;
-                if (isStepCorr && !allowCorrection) {
-                    continue;
-                }
-                const size_t nextCorr = corrCount + (isStepCorr ? 1 : 0);
-                const float nextCost = accCost + cand.cost;
-                if (nextCorr > kMaxCorrectionsPerSyllable) {
-                    continue;
-                }
-                if (nextCorr >= 2 &&
-                    nextCost < kSyllableMultiCorrectionCostLimit) {
-                    continue;
-                }
                 self(self, nextIdx, depth + 1, nextCost, nextCorr);
             }
         };
         dfs(dfs, 0, 0, 0.0F, 0);
     }
-
-private:
     int16_t ensurePath(std::string_view s) {
         int16_t cur = 0;
         for (char c : s) {
@@ -827,26 +809,6 @@ weightedLongestMatch(std::span<const NormalizedKeyInput> keys,
         return {.valid = false, .length = 0, .isCompletePinyin = false};
     }
     const bool allowCorrection = flags.test(PinyinFuzzyFlag::Correction);
-    if (!flags.testAny(PinyinFuzzyFlags{PinyinFuzzyFlag::Correction,
-                                        PinyinFuzzyFlag::Letter})) {
-        bool hasAnyZeroCost = false;
-        bool allIuv = true;
-        for (const auto &cand : keys[0].candidates()) {
-            if (cand.cost == 0.0F) {
-                hasAnyZeroCost = true;
-                if (cand.key != 'i' && cand.key != 'u' && cand.key != 'v') {
-                    allIuv = false;
-                    break;
-                }
-            }
-        }
-        if (hasAnyZeroCost && allIuv) {
-            return {.valid = false,
-                    .length = keys.size(),
-                    .isCompletePinyin = false};
-        }
-    }
-
     const size_t maxLen = std::min<size_t>(keys.size(), maxPinyinLength);
     std::array<bool, maxPinyinLength + 1> hasComplete{};
     std::array<bool, maxPinyinLength + 1> hasIncomplete{};
@@ -1172,9 +1134,14 @@ SegmentGraph parseUserPinyinWeighted(std::string userPinyin,
             continue;
         }
 
+        bool anyValidAtTop = false;
         for (const auto fuzzyFlags : flagsToTry) {
             auto [valid, strLen, isCompletePinyin] =
                 weightedLongestMatch(keys.subspan(top), fuzzyFlags);
+            if (!valid && anyValidAtTop) {
+                continue;
+            }
+            anyValidAtTop = anyValidAtTop || valid;
 
             if (!valid || !isCompletePinyin) {
                 result.addNext(top, top + strLen);

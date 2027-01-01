@@ -78,7 +78,8 @@ int main() {
     check("woaizuguotiananmen", PinyinFuzzyFlag::None,
           {"wo", "ai", "zu", "guo", "tian", "an", "men"});
     check("wanan", PinyinFuzzyFlag::None, {"wan", "an"});
-    check("biiiiiilp", PinyinFuzzyFlag::None, {"bi", "iiiiilp"});
+    check("biiiiiilp", PinyinFuzzyFlag::None,
+          {"bi", "i", "i", "i", "i", "i", "l", "p"});
     check("zhm", PinyinFuzzyFlag::None, {"zh", "m"});
     check("zzhzhhzhzh", PinyinFuzzyFlag::None,
           {"z", "zh", "zh", "h", "zh", "zh"});

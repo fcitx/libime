@@ -751,9 +751,9 @@ int main() {
                          {2, sylWo}, {1, sylW}}));
         FCITX_ASSERT(c.pinPinyin(2, sylWo));
         FCITX_ASSERT(c.candidatePinyins().empty());
-        FCITX_ASSERT(c.preedit(PinyinPreeditMode::Pinyin) == "wo ihao")
+        FCITX_ASSERT(c.preedit(PinyinPreeditMode::Pinyin) == "wo i hao")
             << c.preedit(PinyinPreeditMode::Pinyin);
-        FCITX_ASSERT(c.preedit(PinyinPreeditMode::RawText) == "wo ihao")
+        FCITX_ASSERT(c.preedit(PinyinPreeditMode::RawText) == "wo i hao")
             << c.preedit(PinyinPreeditMode::RawText);
         // Typing 'a' right after pinned "wo" repairs "ihao" -> "aihao" while
         // keeping the pin on "wo".
@@ -769,12 +769,12 @@ int main() {
         FCITX_ASSERT(c.candidateSet().contains("我爱好"));
 
         // Pinning "fang" before invalid 'i' ("fangihao"), even when unpinned
-        // graph splits as "fan|g|ihao".
+        // graph splits as "fan|g|i|hao".
         c.clear();
         c.type("fangihao");
         FCITX_ASSERT(c.pinPinyin(4, sylFang));
         FCITX_ASSERT(c.candidatePinyins().empty());
-        FCITX_ASSERT(c.preedit(PinyinPreeditMode::Pinyin) == "fang ihao")
+        FCITX_ASSERT(c.preedit(PinyinPreeditMode::Pinyin) == "fang i hao")
             << c.preedit(PinyinPreeditMode::Pinyin);
         c.cancel();
         FCITX_ASSERT(!c.canCancel());

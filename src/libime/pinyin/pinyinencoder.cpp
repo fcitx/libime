@@ -917,7 +917,8 @@ ShuangpinMatchKind shuangpinMatchKind(std::span<const NormalizedKeyInput> keys,
                     hasMatch = true;
                     if (isRareShuangpinSyllable(p.first)) {
                         hasRare = true;
-                    } else if (p.second == PinyinFuzzyFlag::None) {
+                    } else if (p.second == PinyinFuzzyFlag::None && !corr0 &&
+                               !corr1) {
                         return ShuangpinMatchKind::Normal;
                     }
                 }

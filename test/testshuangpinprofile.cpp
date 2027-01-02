@@ -539,54 +539,74 @@ uo=Y
     checkProfile(profile, false);
 }
 
+void checkExactSegments(const libime::SegmentGraph &graph,
+                        std::vector<std::vector<std::string>> expected) {
+    std::vector<std::vector<std::string>> actual;
+    graph.dfs([&actual](const SegmentGraphBase &segs,
+                        const std::vector<size_t> &path) {
+        size_t s = 0;
+        std::vector<std::string> segment;
+        for (auto e : path) {
+            segment.push_back(std::string(segs.segment(s, e)));
+            s = e;
+        }
+        actual.push_back(std::move(segment));
+        return true;
+    });
+    std::sort(actual.begin(), actual.end());
+    std::sort(expected.begin(), expected.end());
+    FCITX_ASSERT(actual == expected)
+        << "Actual: " << actual << " Expected: " << expected;
+}
+
 void checkRareSyllables() {
     ShuangpinProfile zrm(ShuangpinBuiltinProfile::Ziranma);
-    checkSegments(
+    checkExactSegments(
         PinyinEncoder::parseUserShuangpin("ws", zrm, PinyinFuzzyFlag::None),
         {{"ws"}, {"w", "s"}});
-    checkSegments(
+    checkExactSegments(
         PinyinEncoder::parseUserShuangpin("wsi", zrm, PinyinFuzzyFlag::None),
         {{"ws", "i"}, {"w", "si"}});
-    checkSegments(
+    checkExactSegments(
         PinyinEncoder::parseUserShuangpin("dn", zrm, PinyinFuzzyFlag::None),
         {{"dn"}, {"d", "n"}});
-    checkSegments(PinyinEncoder::parseUserShuangpin(
-                      "dn", zrm, PinyinFuzzyFlag::CommonTypo),
-                  {{"dn"}, {"d", "n"}});
-    checkSegments(PinyinEncoder::parseUserShuangpin(
-                      "dni", zrm, PinyinFuzzyFlag::CommonTypo),
-                  {{"dn", "i"}, {"d", "ni"}});
-    checkSegments(
+    checkExactSegments(PinyinEncoder::parseUserShuangpin(
+                           "dn", zrm, PinyinFuzzyFlag::CommonTypo),
+                       {{"dn"}, {"d", "n"}});
+    checkExactSegments(PinyinEncoder::parseUserShuangpin(
+                           "dni", zrm, PinyinFuzzyFlag::CommonTypo),
+                       {{"dn", "i"}, {"d", "ni"}});
+    checkExactSegments(
         PinyinEncoder::parseUserShuangpin("bs", zrm, PinyinFuzzyFlag::None),
         {{"bs"}, {"b", "s"}});
-    checkSegments(
+    checkExactSegments(
         PinyinEncoder::parseUserShuangpin("bsu", zrm, PinyinFuzzyFlag::None),
         {{"bs", "u"}, {"b", "su"}});
 
     ShuangpinProfile xiaohe(ShuangpinBuiltinProfile::Xiaohe);
-    checkSegments(
+    checkExactSegments(
         PinyinEncoder::parseUserShuangpin("db", xiaohe, PinyinFuzzyFlag::None),
         {{"db"}, {"d", "b"}});
-    checkSegments(
+    checkExactSegments(
         PinyinEncoder::parseUserShuangpin("ws", xiaohe, PinyinFuzzyFlag::None),
         {{"ws"}, {"w", "s"}});
 
     // PartialSp min length option.
-    checkSegments(PinyinEncoder::parseUserShuangpin("wo", zrm,
-                                                    PinyinFuzzyFlag::PartialSp),
-                  {{"wo"}});
-    checkSegments(PinyinEncoder::parseUserShuangpin(
-                      "wo", zrm, PinyinFuzzyFlag::PartialSp, 2),
-                  {{"wo"}, {"w", "o"}});
-    checkSegments(PinyinEncoder::parseUserShuangpin(
-                      "woni", zrm, PinyinFuzzyFlag::PartialSp, 6),
-                  {{"wo", "ni"}});
-    checkSegments(PinyinEncoder::parseUserShuangpin(
-                      "woni", zrm, PinyinFuzzyFlag::PartialSp, 4),
-                  {{"wo", "ni"},
-                   {"wo", "n", "i"},
-                   {"w", "o", "ni"},
-                   {"w", "o", "n", "i"}});
+    checkExactSegments(PinyinEncoder::parseUserShuangpin(
+                           "wo", zrm, PinyinFuzzyFlag::PartialSp),
+                       {{"wo"}});
+    checkExactSegments(PinyinEncoder::parseUserShuangpin(
+                           "wo", zrm, PinyinFuzzyFlag::PartialSp, 2),
+                       {{"wo"}, {"w", "o"}});
+    checkExactSegments(PinyinEncoder::parseUserShuangpin(
+                           "woni", zrm, PinyinFuzzyFlag::PartialSp, 6),
+                       {{"wo", "ni"}});
+    checkExactSegments(PinyinEncoder::parseUserShuangpin(
+                           "woni", zrm, PinyinFuzzyFlag::PartialSp, 4),
+                       {{"wo", "ni"},
+                        {"wo", "n", "i"},
+                        {"w", "o", "ni"},
+                        {"w", "o", "n", "i"}});
 }
 
 } // namespace

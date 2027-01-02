@@ -1749,6 +1749,45 @@ int main() {
         FCITX_ASSERT(c.candidatePinyins() ==
                      (CandPinyins{{1, syl(PinyinInitial::B)}}));
 
+        // Rare syllable split ("wsi" -> "w" + "si") must not be suppressed
+        // when Correction allows a typo-corrected 2-key match ("ws" -> "wa"),
+        // while keeping the corrected 2-key reading available.
+        ime.setFuzzyFlags(PinyinFuzzyFlag::Correction);
+        ime.setCorrectionProfile(qwerty1D);
+        c.clear();
+        c.type("wsi");
+        FCITX_ASSERT(c.candidatesToCursorSet().contains("无私"))
+            << c.candidatesToCursorSet();
+        {
+            const auto candPinyins = c.candidatePinyins();
+            FCITX_ASSERT(
+                std::find(candPinyins.begin(), candPinyins.end(),
+                          std::make_pair(size_t{2}, syl(PinyinInitial::W,
+                                                        PinyinFinal::A))) !=
+                candPinyins.end())
+                << candPinyins;
+        }
+        c.clear();
+        c.type("wsqu");
+        FCITX_ASSERT(c.candidatesToCursorSet().contains("挖去"))
+            << c.candidatesToCursorSet();
+
+        // PinyinIME::partialSpMinLength controls PartialSp threshold.
+        FCITX_ASSERT(ime.partialSpMinLength() == 4);
+        ime.setCorrectionProfile(nullptr);
+        ime.setFuzzyFlags(PinyinFuzzyFlag::PartialSp);
+        c.clear();
+        c.type("ni");
+        FCITX_ASSERT(!c.candidatesToCursorSet().contains("拿出"))
+            << c.candidatesToCursorSet();
+        ime.setPartialSpMinLength(2);
+        FCITX_ASSERT(ime.partialSpMinLength() == 2);
+        c.clear();
+        c.type("ni");
+        FCITX_ASSERT(c.candidatesToCursorSet().contains("拿出"))
+            << c.candidatesToCursorSet();
+        ime.setPartialSpMinLength(4);
+
         c.clear();
         c.setUseShuangpin(false);
         ime.setShuangpinProfile(savedSp);

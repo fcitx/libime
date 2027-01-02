@@ -42,6 +42,14 @@ public:
     size_t partialLongWordLimit() const;
     void setPartialLongWordLimit(size_t n);
     /**
+     * \brief Minimum input length for PinyinFuzzyFlag::PartialSp to take
+     * effect.
+     *
+     * Default is 4.
+     */
+    size_t partialSpMinLength() const;
+    void setPartialSpMinLength(size_t n);
+    /**
      * \brief The maximum number of candidates that is a word.
      *
      * Limit the non single character candidates to avoid need to scroll/next

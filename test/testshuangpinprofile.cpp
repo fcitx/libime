@@ -570,6 +570,23 @@ void checkRareSyllables() {
     checkSegments(
         PinyinEncoder::parseUserShuangpin("ws", xiaohe, PinyinFuzzyFlag::None),
         {{"ws"}, {"w", "s"}});
+
+    // PartialSp min length option.
+    checkSegments(PinyinEncoder::parseUserShuangpin("wo", zrm,
+                                                    PinyinFuzzyFlag::PartialSp),
+                  {{"wo"}});
+    checkSegments(PinyinEncoder::parseUserShuangpin(
+                      "wo", zrm, PinyinFuzzyFlag::PartialSp, 2),
+                  {{"wo"}, {"w", "o"}});
+    checkSegments(PinyinEncoder::parseUserShuangpin(
+                      "woni", zrm, PinyinFuzzyFlag::PartialSp, 6),
+                  {{"wo", "ni"}});
+    checkSegments(PinyinEncoder::parseUserShuangpin(
+                      "woni", zrm, PinyinFuzzyFlag::PartialSp, 4),
+                  {{"wo", "ni"},
+                   {"wo", "n", "i"},
+                   {"w", "o", "ni"},
+                   {"w", "o", "n", "i"}});
 }
 
 } // namespace

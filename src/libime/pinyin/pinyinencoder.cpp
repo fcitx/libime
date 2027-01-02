@@ -153,8 +153,16 @@ PinyinEncoder::parseUserPinyin(std::string userPinyin,
 SegmentGraph PinyinEncoder::parseUserShuangpin(std::string userPinyin,
                                                const ShuangpinProfile &sp,
                                                PinyinFuzzyFlags flags) {
+    return parseUserShuangpin(std::move(userPinyin), sp, flags, 4);
+}
+
+SegmentGraph PinyinEncoder::parseUserShuangpin(std::string userPinyin,
+                                               const ShuangpinProfile &sp,
+                                               PinyinFuzzyFlags flags,
+                                               size_t partialSpMinLength) {
     auto keys = buildNormalizedKeyInputs(userPinyin, nullptr);
-    return parseUserShuangpinWeighted(std::move(userPinyin), keys, sp, flags);
+    return parseUserShuangpinWeighted(std::move(userPinyin), keys, sp, flags,
+                                      partialSpMinLength);
 }
 
 std::vector<char> PinyinEncoder::encodeFullPinyin(std::string_view pinyin) {
@@ -1358,7 +1366,8 @@ stringToWeightedSyllables(std::span<const NormalizedKeyInput> keys,
 SegmentGraph
 parseUserShuangpinWeighted(std::string userPinyin,
                            std::span<const NormalizedKeyInput> keys,
-                           const ShuangpinProfile &sp, PinyinFuzzyFlags flags) {
+                           const ShuangpinProfile &sp, PinyinFuzzyFlags flags,
+                           size_t partialSpMinLength) {
     assert(userPinyin.size() == keys.size());
     flags = flags.unset(PinyinFuzzyFlag::AdvancedTypo);
     SegmentGraph result{std::move(userPinyin)};
@@ -1404,7 +1413,8 @@ parseUserShuangpinWeighted(std::string userPinyin,
         }
     }
 
-    if (pinyin.size() >= 4 && flags.test(PinyinFuzzyFlag::PartialSp)) {
+    if (pinyin.size() >= partialSpMinLength &&
+        flags.test(PinyinFuzzyFlag::PartialSp)) {
         size_t idx = 0;
         while (idx < pinyin.size()) {
             size_t start = idx;

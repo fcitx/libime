@@ -1340,7 +1340,8 @@ void PinyinContext::update() {
             auto keys = d->keyInputsForAbsRange(absStart, absStart + len);
             if (auto spProfile = d->matchState_.shuangpinProfile()) {
                 return parseUserShuangpinWeighted(
-                    std::move(gap), keys, *spProfile, d->ime_->fuzzyFlags());
+                    std::move(gap), keys, *spProfile, d->ime_->fuzzyFlags(),
+                    d->ime_->partialSpMinLength());
             }
             return parseUserPinyinWeighted(std::move(gap), keys,
                                            d->ime_->fuzzyFlags());

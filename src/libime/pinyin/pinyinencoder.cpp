@@ -838,10 +838,26 @@ weightedLongestMatch(std::span<const NormalizedKeyInput> keys,
     return {.valid = false, .length = 1, .isCompletePinyin = false};
 }
 
-bool shuangpinHasMatch(std::span<const NormalizedKeyInput> keys,
-                       const ShuangpinProfile &sp, PinyinFuzzyFlags flags) {
+enum class ShuangpinMatchKind {
+    None,
+    Normal,
+    RareOnly,
+};
+
+bool isRareShuangpinSyllable(PinyinSyllable syl) {
+    return (syl.initial() == PinyinInitial::D &&
+            syl.final() == PinyinFinal::IN) ||
+           (syl.initial() == PinyinInitial::B &&
+            syl.final() == PinyinFinal::ONG) ||
+           (syl.initial() == PinyinInitial::W &&
+            syl.final() == PinyinFinal::ONG);
+}
+
+ShuangpinMatchKind shuangpinMatchKind(std::span<const NormalizedKeyInput> keys,
+                                      const ShuangpinProfile &sp,
+                                      PinyinFuzzyFlags flags) {
     if (keys.empty() || keys.size() > 2) {
-        return false;
+        return ShuangpinMatchKind::None;
     }
     const auto &table = sp.table();
     const bool allowCorrection = flags.test(PinyinFuzzyFlag::Correction);
@@ -855,14 +871,16 @@ bool shuangpinHasMatch(std::span<const NormalizedKeyInput> keys,
                 for (const auto &p : iter->second) {
                     if (!p.second.test(PinyinFuzzyFlag::Correction) &&
                         flags.test(p.second)) {
-                        return true;
+                        return ShuangpinMatchKind::Normal;
                     }
                 }
             }
         }
-        return false;
+        return ShuangpinMatchKind::None;
     }
 
+    bool hasMatch = false;
+    bool hasRare = false;
     for (const auto &c0 : keys[0].candidates()) {
         const bool corr0 = c0.cost < 0.0F;
         if (corr0 && !allowCorrection) {
@@ -888,12 +906,20 @@ bool shuangpinHasMatch(std::span<const NormalizedKeyInput> keys,
             for (const auto &p : iter->second) {
                 if (!p.second.test(PinyinFuzzyFlag::Correction) &&
                     flags.test(p.second)) {
-                    return true;
+                    hasMatch = true;
+                    if (isRareShuangpinSyllable(p.first)) {
+                        hasRare = true;
+                    } else if (p.second == PinyinFuzzyFlag::None) {
+                        return ShuangpinMatchKind::Normal;
+                    }
                 }
             }
         }
     }
-    return false;
+    if (!hasMatch) {
+        return ShuangpinMatchKind::None;
+    }
+    return hasRare ? ShuangpinMatchKind::RareOnly : ShuangpinMatchKind::Normal;
 }
 
 } // namespace
@@ -1338,19 +1364,25 @@ parseUserShuangpinWeighted(std::string userPinyin,
     SegmentGraph result{std::move(userPinyin)};
     auto pinyin = result.data();
 
-    size_t i = 0;
-    while (i < pinyin.size()) {
-        auto start = i;
-        while (i < pinyin.size() && pinyin[i] == '\'') {
-            i++;
+    std::vector<bool> reachable(pinyin.size() + 1, false);
+    reachable[0] = true;
+
+    for (size_t i = 0; i < pinyin.size(); ++i) {
+        if (!reachable[i]) {
+            continue;
         }
-        if (start != i) {
-            result.addNext(start, i);
+        if (pinyin[i] == '\'') {
+            size_t next = i;
+            while (next < pinyin.size() && pinyin[next] == '\'') {
+                next++;
+            }
+            result.addNext(i, next);
+            reachable[next] = true;
             continue;
         }
         if (keys[i].isLiteralUpper()) {
             result.addNext(i, i + 1);
-            i += 1;
+            reachable[i + 1] = true;
             continue;
         }
         size_t maxLen = 1;
@@ -1359,12 +1391,16 @@ parseUserShuangpinWeighted(std::string userPinyin,
             maxLen = 2;
         }
 
-        if (maxLen == 2 && shuangpinHasMatch(keys.subspan(i, 2), sp, flags)) {
+        const auto match =
+            maxLen == 2 ? shuangpinMatchKind(keys.subspan(i, 2), sp, flags)
+                        : ShuangpinMatchKind::None;
+        if (match != ShuangpinMatchKind::None) {
             result.addNext(i, i + 2);
-            i += 2;
-        } else {
+            reachable[i + 2] = true;
+        }
+        if (match != ShuangpinMatchKind::Normal) {
             result.addNext(i, i + 1);
-            i += 1;
+            reachable[i + 1] = true;
         }
     }
 

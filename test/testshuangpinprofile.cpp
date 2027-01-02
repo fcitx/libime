@@ -539,6 +539,39 @@ uo=Y
     checkProfile(profile, false);
 }
 
+void checkRareSyllables() {
+    ShuangpinProfile zrm(ShuangpinBuiltinProfile::Ziranma);
+    checkSegments(
+        PinyinEncoder::parseUserShuangpin("ws", zrm, PinyinFuzzyFlag::None),
+        {{"ws"}, {"w", "s"}});
+    checkSegments(
+        PinyinEncoder::parseUserShuangpin("wsi", zrm, PinyinFuzzyFlag::None),
+        {{"ws", "i"}, {"w", "si"}});
+    checkSegments(
+        PinyinEncoder::parseUserShuangpin("dn", zrm, PinyinFuzzyFlag::None),
+        {{"dn"}, {"d", "n"}});
+    checkSegments(PinyinEncoder::parseUserShuangpin(
+                      "dn", zrm, PinyinFuzzyFlag::CommonTypo),
+                  {{"dn"}, {"d", "n"}});
+    checkSegments(PinyinEncoder::parseUserShuangpin(
+                      "dni", zrm, PinyinFuzzyFlag::CommonTypo),
+                  {{"dn", "i"}, {"d", "ni"}});
+    checkSegments(
+        PinyinEncoder::parseUserShuangpin("bs", zrm, PinyinFuzzyFlag::None),
+        {{"bs"}, {"b", "s"}});
+    checkSegments(
+        PinyinEncoder::parseUserShuangpin("bsu", zrm, PinyinFuzzyFlag::None),
+        {{"bs", "u"}, {"b", "su"}});
+
+    ShuangpinProfile xiaohe(ShuangpinBuiltinProfile::Xiaohe);
+    checkSegments(
+        PinyinEncoder::parseUserShuangpin("db", xiaohe, PinyinFuzzyFlag::None),
+        {{"db"}, {"d", "b"}});
+    checkSegments(
+        PinyinEncoder::parseUserShuangpin("ws", xiaohe, PinyinFuzzyFlag::None),
+        {{"ws"}, {"w", "s"}});
+}
+
 } // namespace
 
 int main() {
@@ -571,6 +604,7 @@ int main() {
     checkSimpleParsing();
     checkAdvanceParsing();
     checkAdvanceParsing2();
+    checkRareSyllables();
 
     // Deprecated correctionProfile constructors ignore correctionProfile and
     // build the exact same table as the standard constructors.

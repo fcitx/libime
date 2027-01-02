@@ -96,7 +96,8 @@ stringToWeightedSyllables(std::span<const NormalizedKeyInput> keys,
 SegmentGraph
 parseUserShuangpinWeighted(std::string userPinyin,
                            std::span<const NormalizedKeyInput> keys,
-                           const ShuangpinProfile &sp, PinyinFuzzyFlags flags);
+                           const ShuangpinProfile &sp, PinyinFuzzyFlags flags,
+                           size_t partialSpMinLength = 4);
 
 MatchedWeightedPinyinSyllables
 shuangpinToWeightedSyllables(std::span<const NormalizedKeyInput> keys,

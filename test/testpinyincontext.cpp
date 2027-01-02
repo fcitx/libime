@@ -1795,5 +1795,300 @@ int main() {
         ime.setFuzzyFlags(savedFlags);
     }
 
+    // PinyinPreedit::userInputOffset() mapping coverage.
+    {
+        auto savedFlags = ime.fuzzyFlags();
+        auto savedSp = ime.shuangpinProfile();
+        ime.setFuzzyFlags(PinyinFuzzyFlag::None);
+        c.setUseShuangpin(false);
+
+        auto checkOffsetMap = [](const PinyinPreedit &info,
+                                 const std::vector<size_t> &expected) {
+            FCITX_ASSERT(info.text().size() + 1 == expected.size())
+                << "text=\"" << info.text() << "\" size=" << info.text().size()
+                << " expected=" << expected.size();
+            for (size_t i = 0; i < expected.size(); ++i) {
+                FCITX_ASSERT(info.userInputOffset(i) == expected[i])
+                    << "text=\"" << info.text() << "\" offset=" << i
+                    << " got=" << info.userInputOffset(i)
+                    << " expected=" << expected[i];
+            }
+            // Out-of-bounds offsets clamp to the end of userInput().
+            FCITX_ASSERT(info.userInputOffset(info.text().size() + 10) ==
+                         expected.back());
+        };
+
+        // 1. Default-constructed and empty PinyinPreedit.
+        {
+            PinyinPreedit def;
+            FCITX_ASSERT(def.userInputOffset(0) == 0);
+            FCITX_ASSERT(def.userInputOffset(5) == 0);
+
+            c.clear();
+            auto emptyInfo = c.preeditInfo();
+            checkOffsetMap(emptyInfo, {0});
+            FCITX_ASSERT(emptyInfo.userInputOffset(emptyInfo.cursor()) ==
+                         c.cursor());
+        }
+
+        // 2. Full Pinyin with multibyte "ü" and space between segments.
+        {
+            c.clear();
+            c.type("nvedai");
+            // "nüe dai": n(0) ü(1..3) e(3) ' '(4) d(5) a(6) i(7)
+            auto pyInfo = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(pyInfo.text() == "nüe dai");
+            checkOffsetMap(pyInfo, {0, 1, 1, 2, 3, 3, 4, 5, 6});
+            for (size_t pos = 0; pos <= c.size(); ++pos) {
+                c.setCursor(pos);
+                auto info = c.preeditInfo(PinyinPreeditMode::Pinyin);
+                FCITX_ASSERT(info.userInputOffset(info.cursor()) == pos)
+                    << "pos=" << pos << " cursor=" << info.cursor();
+            }
+
+            // RawText mode: "nve dai"
+            auto rawInfo = c.preeditInfo(PinyinPreeditMode::RawText);
+            FCITX_ASSERT(rawInfo.text() == "nve dai");
+            checkOffsetMap(rawInfo, {0, 1, 2, 3, 3, 4, 5, 6});
+        }
+
+        // 3. Separators ("xi'an" -> "xi ' an").
+        {
+            c.clear();
+            c.type("xi'an");
+            auto info = c.preeditInfo(PinyinPreeditMode::RawText);
+            FCITX_ASSERT(info.text() == "xi ' an");
+            // x(0) i(1) ' '(2) '(3) ' '(4) a(5) n(6)
+            checkOffsetMap(info, {0, 1, 2, 2, 3, 3, 4, 5});
+            for (size_t pos = 0; pos <= c.size(); ++pos) {
+                c.setCursor(pos);
+                auto cur = c.preeditInfo(PinyinPreeditMode::RawText);
+                FCITX_ASSERT(cur.userInputOffset(cur.cursor()) == pos);
+            }
+        }
+
+        // 4. Pinned segments: clicking at/after pinnedRange keeps pins,
+        // clicking inside/before cancels only pins past the mapped raw cursor.
+        {
+            const PinyinSyllable sylWo(PinyinInitial::W, PinyinFinal::O);
+            const PinyinSyllable sylFan(PinyinInitial::F, PinyinFinal::AN);
+
+            c.clear();
+            c.type("wofangan");
+            FCITX_ASSERT(c.pinPinyin(2, sylWo));
+            FCITX_ASSERT(c.pinPinyin(3, sylFan));
+            auto info = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(info.text() == "wo fan gan");
+            FCITX_ASSERT(info.pinnedRange() ==
+                         (std::pair<size_t, size_t>{0, 6}));
+            // w(0) o(1) ' '(2) f(3) a(4) n(5) ' '(6) g(7) a(8) n(9)
+            checkOffsetMap(info, {0, 1, 2, 2, 3, 4, 5, 5, 6, 7, 8});
+
+            // Clicking after pinned range ("wo fan g|an", byte 8) preserves
+            // both pins.
+            c.setCursor(info.userInputOffset(8));
+            FCITX_ASSERT(c.cursor() == 6);
+            FCITX_ASSERT(c.pinnedEnd() == 5);
+            FCITX_ASSERT(c.candidateSet().contains("我反感"));
+
+            // Clicking right at end of pinned range ("wo fan| gan", byte 6)
+            // or after the space ("wo fan |gan", byte 7) preserves both pins.
+            c.setCursor(info.userInputOffset(6));
+            FCITX_ASSERT(c.cursor() == 5);
+            FCITX_ASSERT(c.pinnedEnd() == 5);
+            c.setCursor(info.userInputOffset(7));
+            FCITX_ASSERT(c.cursor() == 5);
+            FCITX_ASSERT(c.pinnedEnd() == 5);
+
+            // Clicking inside second pin ("wo f|an gan", byte 4) cancels only
+            // "fan" while keeping "wo".
+            c.setCursor(info.userInputOffset(4));
+            FCITX_ASSERT(c.cursor() == 3);
+            FCITX_ASSERT(c.pinnedEnd() == 2);
+            FCITX_ASSERT(c.candidateSet().contains("我方案"));
+
+            // Shorter multibyte display ("lvva" + pin(3, lü) -> "lü a").
+            c.clear();
+            c.type("lvva");
+            FCITX_ASSERT(c.pinPinyin(
+                3, PinyinSyllable(PinyinInitial::L, PinyinFinal::V)));
+            auto lvInfo = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(lvInfo.text() == "lü a");
+            // l(0) ü(1..3) ' '(3) a(4)
+            checkOffsetMap(lvInfo, {0, 1, 1, 3, 3, 4});
+            c.setCursor(lvInfo.userInputOffset(3));
+            FCITX_ASSERT(c.cursor() == 3 && c.pinnedEnd() == 3);
+
+            // Longer display ("sihao" + pin(2, shi) -> "shi hao").
+            ime.setFuzzyFlags(PinyinFuzzyFlag::S_SH);
+            c.clear();
+            c.type("sihao");
+            FCITX_ASSERT(c.pinPinyin(
+                2, PinyinSyllable(PinyinInitial::SH, PinyinFinal::I)));
+            auto shiInfo = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(shiInfo.text() == "shi hao");
+            // s(0) h(1) i(2) ' '(3) h(4) a(5) o(6)
+            checkOffsetMap(shiInfo, {0, 1, 1, 2, 2, 3, 4, 5});
+            c.setCursor(shiInfo.userInputOffset(3));
+            FCITX_ASSERT(c.cursor() == 2 && c.pinnedEnd() == 2);
+            ime.setFuzzyFlags(PinyinFuzzyFlag::None);
+        }
+
+        // 5. Selected hanzi + pin, multi-selection, trailing separator, and
+        // custom selections.
+        {
+            const PinyinSyllable sylFan(PinyinInitial::F, PinyinFinal::AN);
+            c.clear();
+            c.type("wofangan");
+            size_t woIdx = 0;
+            for (; woIdx < c.candidates().size(); ++woIdx) {
+                if (c.candidates()[woIdx].toString() == "我") {
+                    break;
+                }
+            }
+            FCITX_ASSERT(woIdx < c.candidates().size());
+            c.select(woIdx);
+            FCITX_ASSERT(c.pinPinyin(3, sylFan));
+            auto info = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(info.text() == "我fan gan");
+            // "我"(0..3) f(3) a(4) n(5) ' '(6) g(7) a(8) n(9)
+            checkOffsetMap(info, {0, 0, 0, 2, 3, 4, 5, 5, 6, 7, 8});
+
+            // Copy/move semantics preserve segment metadata.
+            PinyinPreedit copied(info);
+            PinyinPreedit moved(std::move(copied));
+            checkOffsetMap(moved, {0, 0, 0, 2, 3, 4, 5, 5, 6, 7, 8});
+
+            // Clicking at "我fan| gan" (byte 6) keeps both selection and pin.
+            c.setCursor(info.userInputOffset(6));
+            FCITX_ASSERT(c.selectedLength() == 2 && c.pinnedEnd() == 5 &&
+                         c.cursor() == 5);
+            // Clicking at "我|fan gan" (byte 3) keeps selection and cancels
+            // pin.
+            c.setCursor(info.userInputOffset(3));
+            FCITX_ASSERT(c.selectedLength() == 2 && c.pinnedEnd() == 2 &&
+                         c.cursor() == 2);
+            // Clicking at "|我fan gan" (byte 0) cancels selection too.
+            c.setCursor(info.userInputOffset(0));
+            FCITX_ASSERT(c.selectedLength() == 0 && c.cursor() == 0);
+
+            // Selection with trailing separator ("ni'" -> select "你").
+            c.clear();
+            c.type("ni'");
+            size_t niIdx = 0;
+            for (; niIdx < c.candidates().size(); ++niIdx) {
+                if (c.candidates()[niIdx].toString() == "你") {
+                    break;
+                }
+            }
+            FCITX_ASSERT(niIdx < c.candidates().size());
+            c.select(niIdx);
+            FCITX_ASSERT(c.selected());
+            auto niInfo = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(niInfo.text() == "你");
+            checkOffsetMap(niInfo, {0, 0, 0, 3});
+
+            // Empty custom selection (partial and fully selected) and custom
+            // selection containing spaces.
+            c.clear();
+            c.type("erhao");
+            c.selectCustom(2, "");
+            auto emptySelInfo = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(emptySelInfo.text() == "hao");
+            checkOffsetMap(emptySelInfo, {2, 3, 4, 5});
+
+            c.clear();
+            c.type("er");
+            c.selectCustom(2, "");
+            auto fullEmptySelInfo = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(fullEmptySelInfo.text().empty());
+            checkOffsetMap(fullEmptySelInfo, {2});
+
+            c.clear();
+            c.type("hellonihao");
+            c.selectCustom(5, "a b");
+            auto spaceSelInfo = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(spaceSelInfo.text() == "a bni hao");
+            // 'a'(0) ' '(1) 'b'(2) n(3) i(4) ' '(5) h(6) a(7) o(8)
+            checkOffsetMap(spaceSelInfo, {0, 0, 0, 5, 6, 7, 7, 8, 9, 10});
+        }
+
+        // 6. Shuangpin (consonant initial, zero initial with/without '_', and
+        // 1-byte pinned expansion).
+        {
+            ime.setShuangpinProfile(std::make_shared<ShuangpinProfile>(
+                ShuangpinBuiltinProfile::Ziranma));
+            c.setUseShuangpin(true);
+
+            // "vh" -> "zhang" (ZH + ANG)
+            c.clear();
+            c.type("vh");
+            auto vhInfo = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(vhInfo.text() == "zhang");
+            // z(0) h(1) a(2) n(3) g(4)
+            checkOffsetMap(vhInfo, {0, 0, 1, 1, 1, 2});
+            for (size_t pos = 0; pos <= c.size(); ++pos) {
+                c.setCursor(pos);
+                auto cur = c.preeditInfo(PinyinPreeditMode::Pinyin);
+                FCITX_ASSERT(cur.userInputOffset(cur.cursor()) == pos);
+            }
+
+            // "nv" -> "nü" (multibyte final in Shuangpin)
+            c.clear();
+            c.type("nv");
+            auto nvInfo = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(nvInfo.text() == "nü");
+            checkOffsetMap(nvInfo, {0, 1, 1, 2});
+            for (size_t pos = 0; pos <= c.size(); ++pos) {
+                c.setCursor(pos);
+                auto cur = c.preeditInfo(PinyinPreeditMode::Pinyin);
+                FCITX_ASSERT(cur.userInputOffset(cur.cursor()) == pos);
+            }
+
+            // Zero initial "oj" -> "an" (cursor at end) and "_an" (cursor at 1)
+            c.clear();
+            c.type("oj");
+            auto ojEnd = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(ojEnd.text() == "an");
+            checkOffsetMap(ojEnd, {0, 1, 2});
+            c.setCursor(1);
+            auto ojMid = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(ojMid.text() == "_an" && ojMid.cursor() == 1);
+            checkOffsetMap(ojMid, {0, 1, 1, 2});
+            FCITX_ASSERT(ojMid.userInputOffset(ojMid.cursor()) == 1);
+
+            // Single-char zero initial "oo" -> "o" (cursor at end) and "_o"
+            // (cursor at 1)
+            c.clear();
+            c.type("oo");
+            auto ooEnd = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(ooEnd.text() == "o");
+            checkOffsetMap(ooEnd, {0, 2});
+            c.setCursor(1);
+            auto ooMid = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(ooMid.text() == "_o" && ooMid.cursor() == 1);
+            checkOffsetMap(ooMid, {0, 1, 2});
+            FCITX_ASSERT(ooMid.userInputOffset(ooMid.cursor()) == 1);
+
+            // 1-byte Shuangpin pin expanding to multi-byte syllable ("va" +
+            // pin(1, zha) -> "zha a").
+            c.clear();
+            c.type("va");
+            FCITX_ASSERT(c.pinPinyin(
+                1, PinyinSyllable(PinyinInitial::ZH, PinyinFinal::A)));
+            auto spPinInfo = c.preeditInfo(PinyinPreeditMode::Pinyin);
+            FCITX_ASSERT(spPinInfo.text() == "zha a");
+            // z(0) h(1) a(2) ' '(3) a(4)
+            checkOffsetMap(spPinInfo, {0, 0, 0, 1, 1, 2});
+            c.setCursor(spPinInfo.userInputOffset(3));
+            FCITX_ASSERT(c.cursor() == 1 && c.pinnedEnd() == 1);
+        }
+
+        c.clear();
+        c.setUseShuangpin(false);
+        ime.setShuangpinProfile(savedSp);
+        ime.setFuzzyFlags(savedFlags);
+    }
+
     return 0;
 }

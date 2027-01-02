@@ -686,7 +686,8 @@ public:
                 std::string(encodedPinyin.data(), encodedPinyin.size())};
     }
 
-    PinyinPreeditPrivate buildPreedit(PinyinPreeditMode mode) const;
+    PinyinPreeditPrivate buildPreedit(PinyinPreeditMode mode,
+                                      bool buildSegments) const;
 };
 
 void matchPinyinCase(std::string_view ref, std::string &actualPinyin) {
@@ -1571,9 +1572,33 @@ std::string PinyinContext::preedit(PinyinPreeditMode mode) const {
 }
 
 PinyinPreeditPrivate
-PinyinContextPrivate::buildPreedit(PinyinPreeditMode mode) const {
+PinyinContextPrivate::buildPreedit(PinyinPreeditMode mode,
+                                   bool buildSegments) const {
     FCITX_Q();
-    std::string ss = q->selectedSentence();
+    std::string ss;
+    std::vector<PinyinPreeditPrivate::Segment> segments;
+    size_t prevSelectedOffset = 0;
+    for (const auto &action : actions_) {
+        const auto *s = std::get_if<SelectionStep>(&action);
+        if (!s) {
+            continue;
+        }
+        for (const auto &item : *s) {
+            const size_t startPivot = ss.size();
+            ss += item.word_.word();
+            if (buildSegments && ss.size() > startPivot) {
+                segments.push_back({
+                    .textStart = startPivot,
+                    .textEnd = ss.size(),
+                    .rawStart = prevSelectedOffset,
+                    .rawEnd = item.offset_,
+                    .type = PinyinPreeditPrivate::Segment::Type::Selected,
+                });
+            }
+            prevSelectedOffset = item.offset_;
+        }
+    }
+
     const auto len = q->selectedLength();
     auto c = q->cursor();
     size_t actualCursor = ss.size();
@@ -1599,7 +1624,10 @@ PinyinContextPrivate::buildPreedit(PinyinPreeditMode mode) const {
                 }
                 auto from = (*iter)->index();
                 auto to = (*std::next(iter))->index();
-                size_t cursorInPinyin = c - from - len;
+                const size_t rawFrom = from + len;
+                const size_t rawTo = to + len;
+                const size_t rawLen = to - from;
+                size_t cursorInPinyin = c - rawFrom;
                 const size_t startPivot = resultSize;
                 auto pinyin = segs_.segment(from, to);
                 const auto pinned = findActivePin(from, to);
@@ -1681,8 +1709,8 @@ PinyinContextPrivate::buildPreedit(PinyinPreeditMode mode) const {
                     }
                 }
                 if (!actualPinyin.empty()) {
-                    if (c > from + len && c <= to + len) {
-                        if (c == to + len) {
+                    if (c > rawFrom && c <= rawTo) {
+                        if (c == rawTo) {
                             cursorInPinyin = actualPinyin.size();
                         } else if (q->useShuangpin()) {
                             switch (cursorInPinyin) {
@@ -1716,9 +1744,48 @@ PinyinContextPrivate::buildPreedit(PinyinPreeditMode mode) const {
                     }
                     ss.append(actualPinyin);
                     resultSize += actualPinyin.size();
+                    if (buildSegments) {
+                        using SegType = PinyinPreeditPrivate::Segment::Type;
+                        uint8_t splitOffset = 0;
+                        if (q->useShuangpin()) {
+                            if (rawLen >= 2) {
+                                const size_t split =
+                                    displayInitial != PinyinInitial::Zero
+                                        ? std::min(
+                                              PinyinEncoder::initialToString(
+                                                  displayInitial)
+                                                  .size(),
+                                              actualPinyin.size())
+                                        : std::min<size_t>(1,
+                                                           actualPinyin.size());
+                                splitOffset = static_cast<uint8_t>(split);
+                            } else {
+                                splitOffset =
+                                    static_cast<uint8_t>(actualPinyin.size());
+                            }
+                        }
+                        segments.push_back({
+                            .textStart = startPivot,
+                            .textEnd = resultSize,
+                            .rawStart = rawFrom,
+                            .rawEnd = rawTo,
+                            .splitOffset = splitOffset,
+                            .type = q->useShuangpin() ? SegType::Shuangpin
+                                                      : SegType::Pinyin,
+                        });
+                    }
                 } else {
                     ss.append(pinyin.data(), pinyin.size());
                     resultSize += pinyin.size();
+                    if (buildSegments && resultSize > startPivot) {
+                        segments.push_back({
+                            .textStart = startPivot,
+                            .textEnd = resultSize,
+                            .rawStart = rawFrom,
+                            .rawEnd = rawTo,
+                            .type = PinyinPreeditPrivate::Segment::Type::Raw,
+                        });
+                    }
                 }
                 if (pinned) {
                     if (!hasPinned) {
@@ -1727,7 +1794,7 @@ PinyinContextPrivate::buildPreedit(PinyinPreeditMode mode) const {
                     }
                     pinnedRangeEnd = resultSize;
                 }
-                if (c > from + len && c <= to + len) {
+                if (c > rawFrom && c <= rawTo) {
                     actualCursor = startPivot + cursorInPinyin;
                 }
             }
@@ -1739,16 +1806,18 @@ PinyinContextPrivate::buildPreedit(PinyinPreeditMode mode) const {
     return {
         .text_ = std::move(ss),
         .cursor_ = actualCursor,
+        .userInputSize_ = q->size(),
         .pinnedRange_ = hasPinned
                             ? std::make_pair(pinnedRangeStart, pinnedRangeEnd)
                             : std::pair<size_t, size_t>{0, 0},
+        .segments_ = std::move(segments),
     };
 }
 
 std::pair<std::string, size_t>
 PinyinContext::preeditWithCursor(PinyinPreeditMode mode) const {
     FCITX_D();
-    auto info = d->buildPreedit(mode);
+    auto info = d->buildPreedit(mode, /*buildSegments=*/false);
     return {std::move(info.text_), info.cursor_};
 }
 
@@ -1756,7 +1825,8 @@ PinyinPreedit
 PinyinContext::preeditInfo(std::optional<PinyinPreeditMode> mode) const {
     FCITX_D();
     PinyinPreedit result;
-    *result.d_func() = d->buildPreedit(mode.value_or(ime()->preeditMode()));
+    *result.d_func() = d->buildPreedit(mode.value_or(ime()->preeditMode()),
+                                       /*buildSegments=*/true);
     return result;
 }
 

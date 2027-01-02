@@ -1600,6 +1600,155 @@ int main() {
         checkCandidateSet(c);
         FCITX_ASSERT(c.candidateSet().contains("上海")) << c.sentence();
 
+        // 9. Bare-initial correction appears in candidatePinyins() only and
+        // does not participate in dictionary search.
+        using CandPinyins = std::vector<std::pair<size_t, PinyinSyllable>>;
+        auto syl = [](PinyinInitial i, PinyinFinal f = PinyinFinal::Invalid) {
+            return PinyinSyllable(i, f);
+        };
+
+        c.clear();
+        c.setUseShuangpin(false);
+        ime.setCorrectionProfile(qwerty1D);
+        ime.setFuzzyFlags(PinyinFuzzyFlag::Correction);
+
+        // Single bare initial: "b" -> exact "b", corrected bare initial "n"
+        // (Qwerty1D neighbor of 'b'), while search does not return "你".
+        c.type("b");
+        FCITX_ASSERT(!c.candidateSet().contains("你"));
+        FCITX_ASSERT(c.candidatePinyins() ==
+                     (CandPinyins{{1, syl(PinyinInitial::B)},
+                                  {1, syl(PinyinInitial::N)}}));
+        // Pinning the corrected bare initial enables matching "你".
+        FCITX_ASSERT(c.pinPinyin(1, syl(PinyinInitial::N)));
+        FCITX_ASSERT(c.candidateSet().contains("你"));
+
+        // Two-char bare initial correction: "ah" (a->s on Qwerty1D) produces
+        // {2, SH} consuming both bytes, beating fuzzy {1, SH}.
+        c.clear();
+        c.type("ah");
+        FCITX_ASSERT(c.candidatePinyins() ==
+                     (CandPinyins{{1, syl(PinyinInitial::Zero, PinyinFinal::A)},
+                                  {2, syl(PinyinInitial::SH)},
+                                  {1, syl(PinyinInitial::S)}}));
+        FCITX_ASSERT(c.pinPinyin(2, syl(PinyinInitial::SH)));
+        FCITX_ASSERT(c.pinnedEnd() == 2);
+        FCITX_ASSERT(c.candidateSet().contains("是"));
+
+        // Separator prevents crossing '\'' for 2-char bare initial correction.
+        c.clear();
+        c.type("a'h");
+        FCITX_ASSERT(c.candidatePinyins() ==
+                     (CandPinyins{{1, syl(PinyinInitial::Zero, PinyinFinal::A)},
+                                  {1, syl(PinyinInitial::S)},
+                                  {1, syl(PinyinInitial::SH)}}));
+
+        // Non-graph prefixes in "bai" emit both complete-syllable corrections
+        // ({2, na}) and bare-initial corrections ({1, n}) after in-graph and
+        // exact pruned prefixes.
+        c.clear();
+        c.type("bai");
+        FCITX_ASSERT(c.candidatePinyins() ==
+                     (CandPinyins{{3, syl(PinyinInitial::B, PinyinFinal::AI)},
+                                  {3, syl(PinyinInitial::B, PinyinFinal::AO)},
+                                  {3, syl(PinyinInitial::N, PinyinFinal::AI)},
+                                  {2, syl(PinyinInitial::B, PinyinFinal::A)},
+                                  {1, syl(PinyinInitial::B)},
+                                  {2, syl(PinyinInitial::N, PinyinFinal::A)},
+                                  {1, syl(PinyinInitial::N)}}))
+            << c.candidatePinyins();
+
+        // Dynamic per-key weights order corrected bare initials by weight and
+        // still do not participate in search.
+        ime.setCorrectionProfile(nullptr);
+        c.clear();
+        const std::array<PinyinKeyCandidate, 3> weightedXNM = {
+            {{'x', 1.0F}, {'n', 0.5F}, {'m', 0.2F}}};
+        FCITX_ASSERT(c.type('x', weightedXNM));
+        FCITX_ASSERT(!c.candidateSet().contains("你"));
+        FCITX_ASSERT(c.candidatePinyins() ==
+                     (CandPinyins{{1, syl(PinyinInitial::X)},
+                                  {1, syl(PinyinInitial::N)},
+                                  {1, syl(PinyinInitial::M)}}));
+
+        // When Correction flag is disabled, corrected bare initials are not
+        // returned.
+        ime.setCorrectionProfile(qwerty1D);
+        ime.setFuzzyFlags(PinyinFuzzyFlag::None);
+        c.clear();
+        c.type("b");
+        FCITX_ASSERT(c.candidatePinyins() ==
+                     (CandPinyins{{1, syl(PinyinInitial::B)}}));
+
+        // 10. Shuangpin single-key and non-graph corrections in
+        // candidatePinyins() only (single-key corrections do not participate in
+        // search).
+        ime.setShuangpinProfile(std::make_shared<ShuangpinProfile>(
+            ShuangpinBuiltinProfile::Ziranma));
+        ime.setCorrectionProfile(qwerty1D);
+        ime.setFuzzyFlags(PinyinFuzzyFlag::Correction);
+        c.setUseShuangpin(true);
+
+        // Single key "b" in Ziranma: Qwerty1D neighbors are 'v' (ZH) and 'n'
+        // (N). Neither participates in search, both appear in
+        // candidatePinyins() after exact 'b'.
+        c.clear();
+        c.type("b");
+        FCITX_ASSERT(!c.candidateSet().contains("中"));
+        FCITX_ASSERT(!c.candidateSet().contains("你"));
+        FCITX_ASSERT(c.candidatePinyins() ==
+                     (CandPinyins{{1, syl(PinyinInitial::B)},
+                                  {1, syl(PinyinInitial::N)},
+                                  {1, syl(PinyinInitial::ZH)}}));
+        FCITX_ASSERT(c.pinPinyin(1, syl(PinyinInitial::ZH)));
+        FCITX_ASSERT(c.candidateSet().contains("中"));
+
+        // Single key "s" in Ziranma: Qwerty1D neighbors 'a' (Zero/A) and 'd'
+        // (D/Invalid) both appear, with complete syllable {1, A} before bare
+        // initial {1, D}.
+        c.clear();
+        c.type("s");
+        FCITX_ASSERT(c.candidatePinyins() ==
+                     (CandPinyins{{1, syl(PinyinInitial::S)},
+                                  {1, syl(PinyinInitial::Zero, PinyinFinal::A)},
+                                  {1, syl(PinyinInitial::D)}}));
+
+        // Dynamic per-key weights in Shuangpin order single-key corrections by
+        // weight and do not participate in search.
+        ime.setCorrectionProfile(nullptr);
+        c.clear();
+        const std::array<PinyinKeyCandidate, 3> spWeightedXVN = {
+            {{'x', 1.0F}, {'v', 0.6F}, {'n', 0.2F}}};
+        FCITX_ASSERT(c.type('x', spWeightedXVN));
+        FCITX_ASSERT(!c.candidateSet().contains("中"));
+        FCITX_ASSERT(c.candidatePinyins() ==
+                     (CandPinyins{{1, syl(PinyinInitial::X)},
+                                  {1, syl(PinyinInitial::ZH)},
+                                  {1, syl(PinyinInitial::N)}}));
+
+        // Two-key Shuangpin input still exposes 1-key corrections after exact
+        // pruned 1-key prefix.
+        ime.setCorrectionProfile(qwerty1D);
+        c.clear();
+        c.type("ni");
+        FCITX_ASSERT(c.candidatePinyins() ==
+                     (CandPinyins{{2, syl(PinyinInitial::N, PinyinFinal::I)},
+                                  {2, syl(PinyinInitial::B, PinyinFinal::I)},
+                                  {2, syl(PinyinInitial::M, PinyinFinal::I)},
+                                  {2, syl(PinyinInitial::N, PinyinFinal::U)},
+                                  {2, syl(PinyinInitial::N, PinyinFinal::UO)},
+                                  {1, syl(PinyinInitial::N)},
+                                  {1, syl(PinyinInitial::B)},
+                                  {1, syl(PinyinInitial::M)}}))
+            << c.candidatePinyins();
+
+        // Disabled Correction suppresses Shuangpin single-key corrections.
+        ime.setFuzzyFlags(PinyinFuzzyFlag::None);
+        c.clear();
+        c.type("b");
+        FCITX_ASSERT(c.candidatePinyins() ==
+                     (CandPinyins{{1, syl(PinyinInitial::B)}}));
+
         c.clear();
         c.setUseShuangpin(false);
         ime.setShuangpinProfile(savedSp);

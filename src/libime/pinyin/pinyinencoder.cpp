@@ -1234,7 +1234,8 @@ SegmentGraph parseUserPinyinWeighted(std::string userPinyin,
 
 MatchedWeightedPinyinSyllables
 stringToWeightedSyllables(std::span<const NormalizedKeyInput> keys,
-                          PinyinFuzzyFlags flags) {
+                          PinyinFuzzyFlags flags,
+                          bool allowBareInitialCorrection) {
     MatchedWeightedPinyinSyllables result;
     if (keys.empty()) {
         return result;
@@ -1266,12 +1267,14 @@ stringToWeightedSyllables(std::span<const NormalizedKeyInput> keys,
                                  .isCorrection = isCorrection});
                 }
             }
-            if (!isCorrection && node.bareInitial != PinyinInitial::Invalid) {
-                rawMatches.push_back(
-                    RawMatch{.syl = {node.bareInitial, PinyinFinal::Invalid},
-                             .baseFlags = PinyinFuzzyFlag::None,
-                             .correctionCost = 0.0F,
-                             .isCorrection = false});
+            if (node.bareInitial != PinyinInitial::Invalid &&
+                (!isCorrection || allowBareInitialCorrection)) {
+                rawMatches.push_back(RawMatch{
+                    .syl = {node.bareInitial, PinyinFinal::Invalid},
+                    .baseFlags = isCorrection ? PinyinFuzzyFlag::Correction
+                                              : PinyinFuzzyFlag::None,
+                    .correctionCost = accCost,
+                    .isCorrection = isCorrection});
             }
         });
 
@@ -1387,8 +1390,8 @@ parseUserShuangpinWeighted(std::string userPinyin,
 
 MatchedWeightedPinyinSyllables
 shuangpinToWeightedSyllables(std::span<const NormalizedKeyInput> keys,
-                             const ShuangpinProfile &sp,
-                             PinyinFuzzyFlags flags) {
+                             const ShuangpinProfile &sp, PinyinFuzzyFlags flags,
+                             bool allowSingleKeyCorrection) {
     assert(keys.size() <= 2);
     MatchedWeightedPinyinSyllables result;
     if (keys.empty()) {
@@ -1412,7 +1415,8 @@ shuangpinToWeightedSyllables(std::span<const NormalizedKeyInput> keys,
 
     if (keys.size() == 1) {
         for (const auto &c0 : keys[0].candidates()) {
-            if (c0.cost < 0.0F) {
+            const bool corr0 = c0.cost < 0.0F;
+            if (corr0 && !(allowCorrection && allowSingleKeyCorrection)) {
                 continue;
             }
             std::string k(1, c0.key);
@@ -1420,10 +1424,14 @@ shuangpinToWeightedSyllables(std::span<const NormalizedKeyInput> keys,
                 for (const auto &p : iter->second) {
                     if (!p.second.test(PinyinFuzzyFlag::Correction) &&
                         flags.test(p.second)) {
+                        auto combined = p.second;
+                        if (corr0) {
+                            combined |= PinyinFuzzyFlag::Correction;
+                        }
                         rawMatches.push_back(RawMatch{.syl = p.first,
-                                                      .baseFlags = p.second,
-                                                      .correctionCost = 0.0F,
-                                                      .isCorrection = false});
+                                                      .baseFlags = combined,
+                                                      .correctionCost = c0.cost,
+                                                      .isCorrection = corr0});
                     }
                 }
             }

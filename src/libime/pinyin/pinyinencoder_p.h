@@ -90,7 +90,8 @@ SegmentGraph parseUserPinyinWeighted(std::string userPinyin,
 
 MatchedWeightedPinyinSyllables
 stringToWeightedSyllables(std::span<const NormalizedKeyInput> keys,
-                          PinyinFuzzyFlags flags);
+                          PinyinFuzzyFlags flags,
+                          bool allowBareInitialCorrection = false);
 
 SegmentGraph
 parseUserShuangpinWeighted(std::string userPinyin,
@@ -99,8 +100,8 @@ parseUserShuangpinWeighted(std::string userPinyin,
 
 MatchedWeightedPinyinSyllables
 shuangpinToWeightedSyllables(std::span<const NormalizedKeyInput> keys,
-                             const ShuangpinProfile &sp,
-                             PinyinFuzzyFlags flags);
+                             const ShuangpinProfile &sp, PinyinFuzzyFlags flags,
+                             bool allowSingleKeyCorrection = false);
 
 } // namespace libime
 

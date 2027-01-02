@@ -1115,14 +1115,12 @@ PinyinContext::candidatePinyins() const {
         [&](size_t absStart, size_t inputLength, bool inGraph,
             const std::map<PinyinSyllable, float> *bestExactScore,
             const std::map<PinyinInitial, float> *bestInitialScore) {
-            const auto segFlags =
-                inGraph ? flags : flags.unset(PinyinFuzzyFlag::Correction);
             const auto keys =
                 d->keyInputsForAbsRange(absStart, absStart + inputLength);
             const auto syls =
-                spProfile
-                    ? shuangpinToWeightedSyllables(keys, *spProfile, segFlags)
-                    : stringToWeightedSyllables(keys, segFlags);
+                spProfile ? shuangpinToWeightedSyllables(keys, *spProfile,
+                                                         flags, !inGraph)
+                          : stringToWeightedSyllables(keys, flags, !inGraph);
             for (const auto &[initial, finals] : syls) {
                 if (initial == PinyinInitial::Invalid) {
                     continue;
@@ -1234,11 +1232,16 @@ PinyinContext::candidatePinyins() const {
     }
 
     const auto remaining = std::string_view(userInput()).substr(start);
+    const size_t extraCorrectionMaxLen = spProfile ? 1U : 2U;
     for (size_t len = 1; len <= maxPrefixLen; ++len) {
         if (remaining[len - 1] == '\'') {
             break;
         }
-        if (seenLengths & static_cast<uint8_t>(1U << len)) {
+        const bool needsExtraCorrection =
+            flags.test(PinyinFuzzyFlag::Correction) &&
+            len <= extraCorrectionMaxLen;
+        if ((seenLengths & static_cast<uint8_t>(1U << len)) &&
+            !needsExtraCorrection) {
             continue;
         }
         addSegment(start, len, /*inGraph=*/false, nullptr, nullptr);

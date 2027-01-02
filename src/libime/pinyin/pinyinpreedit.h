@@ -42,6 +42,15 @@ public:
      */
     std::pair<size_t, size_t> pinnedRange() const;
 
+    /**
+     * Map a byte offset in text() back to the corresponding byte offset in
+     * PinyinContext::userInput(), suitable for passing to
+     * PinyinContext::setCursor().
+     *
+     * Offsets past text().size() are clamped to text().size().
+     */
+    size_t userInputOffset(size_t offset) const;
+
 private:
     std::unique_ptr<PinyinPreeditPrivate> d_ptr;
     FCITX_DECLARE_PRIVATE(PinyinPreedit);
